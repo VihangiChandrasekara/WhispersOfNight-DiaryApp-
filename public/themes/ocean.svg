@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#244a78"/><stop offset=".55" stop-color="#73a9bd"/><stop offset="1" stop-color="#f2bb9d"/></linearGradient>
+    <linearGradient id="sea" x2="0" y2="1"><stop stop-color="#277c98"/><stop offset="1" stop-color="#102d4b"/></linearGradient>
+  </defs>
+  <rect width="800" height="520" fill="url(#sky)"/>
+  <circle cx="610" cy="160" r="58" fill="#ffe5bc" opacity=".92"/>
+  <path d="M0 300c100-22 162 25 265 4s176-28 270-2 176 25 265-3v221H0Z" fill="url(#sea)"/>
+  <path d="M0 343c100-25 159 22 266 2s174-25 270-1 178 23 264-3" fill="none" stroke="#bce9e7" stroke-opacity=".5" stroke-width="5"/>
+  <path d="M0 401c122-26 200 16 302 0s182-19 278-1 150 20 220-2" fill="none" stroke="#bce9e7" stroke-opacity=".32" stroke-width="4"/>
+  <path d="M0 465c91-17 163 16 260 0s173-18 280-1 171 17 260-2" fill="none" stroke="#bce9e7" stroke-opacity=".25" stroke-width="3"/>
+  <path d="M0 291c69-25 118-24 184 2 72 28 117 25 184 0 75-28 120-28 191-1 83 32 155 20 241-10v49c-87 28-165 37-250 5-73-27-112-23-185 4-74 27-126 30-206 0-58-22-99-22-159-1Z" fill="#c1e6df" opacity=".44"/>
+</svg>

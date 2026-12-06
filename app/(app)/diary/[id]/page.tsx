@@ -1,0 +1,60 @@
+'use client'
+import { useEffect, useState } from 'react'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { format, parseISO } from 'date-fns'
+import { ArrowLeft, Heart, Pencil } from 'lucide-react'
+import { createClient } from '@/lib/supabase/client'
+import { useApp } from '@/components/AppContext'
+import EntryEditor from '@/components/EntryEditor'
+import { bgOf, fontCss, moodOf } from '@/lib/moods'
+import { sanitizeHtml, signedUrl, cx } from '@/lib/utils'
+import { toggleFavourite } from '@/lib/data'
+import { StickerTray } from '@/components/StickerPicker'
+import MoodSticker from '@/components/MoodSticker'
+
+export default function EntryPage({ params }: { params: { id: string } }) {
+  const { user } = useApp()
+  const router = useRouter()
+  const [e, setE] = useState<any>(null)
+  const [imgs, setImgs] = useState<string[]>([])
+  const [audio, setAudio] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+
+  useEffect(() => {
+    if (editing) return
+    ;(async () => {
+      const { data } = await createClient().from('diary_entries').select('*, entry_tags(tags(id,name)), entry_images(id,image_path)').eq('id', params.id).maybeSingle()
+      if (!data) return router.replace('/diary')
+      setE(data)
+      setImgs((await Promise.all((data.entry_images ?? []).map((i: any) => signedUrl('entry-images', i.image_path)))).filter(Boolean) as string[])
+      setAudio(await signedUrl('entry-audio', data.audio_path))
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.id, editing])
+
+  if (editing) return <><button className="btn-ghost mb-4" onClick={() => setEditing(false)}><ArrowLeft size={16} /> Back to entry</button><EntryEditor entryId={params.id} isNew={false} /></>
+  if (!e) return <p className="muted">Loading…</p>
+  const b = bgOf(e.background); const m = moodOf(e.mood)
+  const light = 'light' in b && b.light
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <Link href="/diary" className="btn-ghost"><ArrowLeft size={16} /> My Diary</Link>
+        <div className="flex gap-2">
+          <button className={cx('btn-ghost', e.is_favourite && 'text-pink-400')} onClick={async () => setE({ ...e, is_favourite: await toggleFavourite(user.id, e) })}><Heart size={16} fill={e.is_favourite ? 'currentColor' : 'none'} /></button>
+          <button className="btn-primary" onClick={() => setEditing(true)}><Pencil size={16} /> Edit</button>
+        </div>
+      </div>
+      <article className="rounded-2xl border border-white/10 p-6 shadow-xl md:p-10" style={{ background: b.css, color: light ? '#2b2417' : undefined, fontFamily: fontCss(e.font) }}>
+        <div className="mb-2 flex items-center gap-3 text-sm opacity-70"><span>{format(parseISO(e.entry_date), 'EEEE, d MMMM yyyy')}</span>{m && <span className="inline-flex items-center gap-1"><MoodSticker mood={m.key} size={24} />{m.label}</span>}{e.is_draft && <span className="chip">Draft</span>}</div>
+        <h1 className="mb-4 text-3xl font-semibold">{e.title || 'Untitled memory'}</h1>
+        {e.stickers?.length > 0 && <div className="mb-4"><StickerTray stickers={e.stickers} size="large" /></div>}
+        <div className="prose-entry" dangerouslySetInnerHTML={{ __html: sanitizeHtml(e.content) }} />
+        {audio && <audio controls src={audio} className="mt-6 w-full" />}
+        {imgs.length > 0 && <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-3">{imgs.map((u) => /* eslint-disable-next-line @next/next/no-img-element */ <img key={u} src={u} alt="" className="rounded-xl object-cover" />)}</div>}
+        <div className="mt-6 flex flex-wrap gap-1.5">{e.entry_tags?.map((t: any) => t.tags && <Link key={t.tags.id} href={`/search?tag=${encodeURIComponent(t.tags.name)}`} className="chip">#{t.tags.name}</Link>)}</div>
+      </article>
+    </div>
+  )
+}

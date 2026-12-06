@@ -1,0 +1,16 @@
+{
+  "name": "Whispers of Night",
+  "short_name": "Whispers",
+  "description": "Write • Reflect • Remember",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#080617",
+  "theme_color": "#080617",
+  "orientation": "portrait-primary",
+  "icons": [
+    { "src": "/icons/whispers-book-logo-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/whispers-book-logo-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/whispers-book-logo-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

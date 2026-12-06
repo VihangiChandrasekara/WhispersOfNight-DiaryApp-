@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="paper" x2="1" y2="1"><stop stop-color="#fff5df"/><stop offset="1" stop-color="#e7d4b4"/></linearGradient>
+    <pattern id="grain" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M2 7h1M19 22h1M27 5h1M11 29h1" stroke="#8c704d" stroke-opacity=".16"/></pattern>
+  </defs>
+  <rect width="800" height="520" fill="url(#paper)"/><rect width="800" height="520" fill="url(#grain)"/>
+  <path d="M0 119h800M0 170h800M0 221h800M0 272h800M0 323h800M0 374h800M0 425h800" stroke="#b98f70" stroke-opacity=".2"/>
+  <path d="M116 0v520" stroke="#c77979" stroke-opacity=".34" stroke-width="2"/>
+  <path d="M0 474c137-25 247-13 374 0s275 18 426-7v53H0Z" fill="#d7bd98" opacity=".35"/>
+  <g fill="#967a5c" opacity=".45"><circle cx="685" cy="86" r="3"/><circle cx="712" cy="348" r="2"/><circle cx="262" cy="457" r="2"/><circle cx="421" cy="67" r="2"/></g>
+</svg>
