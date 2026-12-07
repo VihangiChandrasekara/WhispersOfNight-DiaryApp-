@@ -5,7 +5,7 @@ import { addMonths, eachDayOfInterval, endOfMonth, format, getDay, parseISO, sta
 import { Bell, CalendarPlus, ChevronLeft, ChevronRight, Gift, PenLine, Trash2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { MOODS } from '@/lib/moods'
-import { cx, stripHtml, todayStr } from '@/lib/utils'
+import { cx, stripHtml } from '@/lib/utils'
 import MoodSticker from '@/components/MoodSticker'
 import { useApp } from '@/components/AppContext'
 
@@ -68,7 +68,7 @@ export default function Calendar() {
     setEditingId(null)
     setMomentTitle('')
     setMomentDate(sel)
-    setRepeatsYearly(sel < todayStr())
+    setRepeatsYearly(false)
     setReminderDays('')
     setError('')
     setShowMomentForm(true)
@@ -87,8 +87,8 @@ export default function Calendar() {
   async function saveMoment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const title = momentTitle.trim()
-    if (!title || title.length > 120 || (momentDate < todayStr() && !(editingId && repeatsYearly))) {
-      setError('Enter a title (up to 120 characters). Past dates must repeat yearly.')
+    if (!title || title.length > 120 || !momentDate) {
+      setError('Enter a title (up to 120 characters) and choose a date.')
       return
     }
     setSavingMoment(true)
@@ -201,17 +201,12 @@ export default function Calendar() {
               </label>
               <label className="block space-y-1 text-xs muted">
                 <span>Date</span>
-                <input required type="date" className="input" value={momentDate} onChange={(event) => {
-                  const date = event.target.value
-                  setMomentDate(date)
-                  if (date < todayStr()) setRepeatsYearly(true)
-                }} />
+                <input required type="date" className="input" value={momentDate} onChange={(event) => setMomentDate(event.target.value)} />
               </label>
               <label className="flex items-center gap-2 text-sm text-slate-200">
                 <input type="checkbox" checked={repeatsYearly} onChange={(event) => setRepeatsYearly(event.target.checked)} />
                 Repeat every year
               </label>
-              <p className="muted text-xs">Use a past date for a birthday or anniversary; past dates repeat yearly.</p>
               <label className="block space-y-1 text-xs muted">
                 <span>Notification reminder</span>
                 <select className="input" value={reminderDays} onChange={(event) => setReminderDays(event.target.value)}>
