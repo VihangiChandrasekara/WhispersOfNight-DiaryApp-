@@ -6,7 +6,7 @@ import { useApp } from '@/components/AppContext'
 import ProfileSettingRow from '@/components/ProfileSettingRow'
 import { backupJson, exportPdf, exportTxt, restoreJson } from '@/lib/backup'
 import { biometricSupported, hashPin, registerBiometric, setUnlocked } from '@/lib/lock'
-import { FONTS } from '@/lib/moods'
+import { FONTS, appFontKey } from '@/lib/moods'
 import { cx, signedUrl } from '@/lib/utils'
 
 export default function SettingsPage() {
@@ -18,8 +18,10 @@ export default function SettingsPage() {
   const [busy, setBusy] = useState(false)
   const [avatar, setAvatar] = useState<string | null>(null)
   const lockOn = !!(settings?.lock_enabled && settings.pin_hash)
+  const autoLockTimeout = settings?.auto_lock_timeout ?? 'immediate'
   const reminderTime = settings?.reminder_time ?? '21:00'
-  const appFont = FONTS.find((font) => font.key === settings?.font_family)?.label ?? FONTS[0].label
+  const selectedFont = appFontKey(settings?.font_family)
+  const appFont = FONTS.find((font) => font.key === selectedFont)?.label ?? FONTS[0].label
   const displayName = profile?.username || user.email?.split('@')[0] || 'Your diary'
   const fallbackAvatar = (profile?.username || user.email || '?')[0].toUpperCase()
 
@@ -121,26 +123,38 @@ export default function SettingsPage() {
               <span className="label">App font</span>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {FONTS.map((font) => (
-                  <button key={font.key} type="button" aria-pressed={settings?.font_family === font.key} style={{ fontFamily: font.css }}
-                    className={cx('btn-ghost', settings?.font_family === font.key && '!border-lav-400 text-lav-300')}
+                  <button key={font.key} type="button" aria-pressed={selectedFont === font.key} style={{ fontFamily: font.css }}
+                    className={cx('btn-ghost', selectedFont === font.key && '!border-lav-400 text-lav-300')}
                     onClick={() => update({ font_family: font.key })}>{font.label}</button>
                 ))}
               </div>
-              <p className="muted mt-2 text-xs">Changes the font across the app. Diary entries can still use their own font.</p>
+              <p className="muted mt-2 text-xs">Changes the app font and the default for new diary entries. Existing entries keep their selected font.</p>
             </div>
           </div>
         </ProfileSettingRow>
       </section>
 
       <section className="card !p-2">
-        <ProfileSettingRow icon={LockKeyhole} title="Diary lock" value={lockOn ? 'PIN lock enabled' : 'PIN lock disabled'}>
+        <ProfileSettingRow icon={LockKeyhole} title="Diary lock" value={lockOn ? `PIN lock enabled · ${autoLockTimeout === 'immediate' ? 'when app is left' : autoLockTimeout.replace('m', ' min')}` : 'PIN lock disabled'}>
           <div className="space-y-3">
-            <p className="muted text-sm">Asks for a PIN when you open the diary. This is a privacy screen on this device - your data is protected on the server by your login and database security rules.</p>
+            <p className="muted text-sm">Automatically locks the diary when you leave the app or after inactivity. In-app navigation does not lock it. This privacy screen supplements your login and database security rules.</p>
             {lockOn ? (
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn-ghost" onClick={enrollBio}><Fingerprint size={16} /> {settings?.biometric_credential_id ? 'Re-enrol biometrics' : 'Enable biometric unlock'}</button>
-                <button type="button" className="btn-danger" onClick={removeLock}>Remove lock</button>
-              </div>
+              <>
+                <div>
+                  <label htmlFor="auto-lock-timeout" className="label">Auto-lock</label>
+                  <select id="auto-lock-timeout" className="input !w-auto" value={autoLockTimeout}
+                    onChange={(e) => update({ auto_lock_timeout: e.target.value })}>
+                    <option value="immediate">Immediately when you leave the app</option>
+                    <option value="1m">After 1 minute of inactivity</option>
+                    <option value="5m">After 5 minutes of inactivity</option>
+                    <option value="15m">After 15 minutes of inactivity</option>
+                  </select>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="btn-ghost" onClick={enrollBio}><Fingerprint size={16} /> {settings?.biometric_credential_id ? 'Re-enrol biometrics' : 'Enable biometric unlock'}</button>
+                  <button type="button" className="btn-danger" onClick={removeLock}>Remove lock</button>
+                </div>
+              </>
             ) : (
               <div className="grid gap-2 sm:grid-cols-3">
                 <input className="input" type="password" inputMode="numeric" placeholder="New PIN" maxLength={8} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} />

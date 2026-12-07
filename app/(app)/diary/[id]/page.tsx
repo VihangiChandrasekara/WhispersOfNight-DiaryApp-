@@ -7,7 +7,7 @@ import { ArrowLeft, Heart, Pencil } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { useApp } from '@/components/AppContext'
 import EntryEditor from '@/components/EntryEditor'
-import { bgOf, fontCss, moodOf } from '@/lib/moods'
+import { bgOf, customBackgroundCss, customBackgroundPath, fontCss, moodOf } from '@/lib/moods'
 import { sanitizeHtml, signedUrl, cx } from '@/lib/utils'
 import { toggleFavourite } from '@/lib/data'
 import { StickerTray } from '@/components/StickerPicker'
@@ -19,6 +19,7 @@ export default function EntryPage({ params }: { params: { id: string } }) {
   const [e, setE] = useState<any>(null)
   const [imgs, setImgs] = useState<string[]>([])
   const [audio, setAudio] = useState<string | null>(null)
+  const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
 
   useEffect(() => {
@@ -27,8 +28,11 @@ export default function EntryPage({ params }: { params: { id: string } }) {
       const { data } = await createClient().from('diary_entries').select('*, entry_tags(tags(id,name)), entry_images(id,image_path)').eq('id', params.id).maybeSingle()
       if (!data) return router.replace('/diary')
       setE(data)
+      setWallpaperUrl(null)
       setImgs((await Promise.all((data.entry_images ?? []).map((i: any) => signedUrl('entry-images', i.image_path)))).filter(Boolean) as string[])
       setAudio(await signedUrl('entry-audio', data.audio_path))
+      const wallpaperPath = customBackgroundPath(data.background)
+      if (wallpaperPath) setWallpaperUrl(await signedUrl('entry-images', wallpaperPath))
     })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.id, editing])
@@ -36,7 +40,8 @@ export default function EntryPage({ params }: { params: { id: string } }) {
   if (editing) return <><button className="btn-ghost mb-4" onClick={() => setEditing(false)}><ArrowLeft size={16} /> Back to entry</button><EntryEditor entryId={params.id} isNew={false} /></>
   if (!e) return <p className="muted">Loading…</p>
   const b = bgOf(e.background); const m = moodOf(e.mood)
-  const light = 'light' in b && b.light
+  const wallpaperPath = customBackgroundPath(e.background)
+  const light = !wallpaperPath && 'light' in b && b.light
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -46,7 +51,7 @@ export default function EntryPage({ params }: { params: { id: string } }) {
           <button className="btn-primary" onClick={() => setEditing(true)}><Pencil size={16} /> Edit</button>
         </div>
       </div>
-      <article className="rounded-2xl border border-white/10 p-6 shadow-xl md:p-10" style={{ background: b.css, color: light ? '#2b2417' : undefined, fontFamily: fontCss(e.font) }}>
+      <article className="rounded-2xl border border-white/10 p-6 shadow-xl md:p-10" style={{ background: wallpaperPath && wallpaperUrl ? customBackgroundCss(wallpaperUrl) : b.css, color: light ? '#2b2417' : undefined, fontFamily: fontCss(e.font) }}>
         <div className="mb-2 flex items-center gap-3 text-sm opacity-70"><span>{format(parseISO(e.entry_date), 'EEEE, d MMMM yyyy')}</span>{m && <span className="inline-flex items-center gap-1"><MoodSticker mood={m.key} size={24} />{m.label}</span>}{e.is_draft && <span className="chip">Draft</span>}</div>
         <h1 className="mb-4 text-3xl font-semibold">{e.title || 'Untitled memory'}</h1>
         {e.stickers?.length > 0 && <div className="mb-4"><StickerTray stickers={e.stickers} size="large" /></div>}

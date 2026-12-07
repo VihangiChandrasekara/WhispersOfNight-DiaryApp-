@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import type { User } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/client'
 import type { Profile, Settings } from '@/lib/types'
+import { appFontKey } from '@/lib/moods'
 
 type Ctx = {
   user: User
@@ -40,7 +41,9 @@ export function AppProvider({ children, onReady }: { children: React.ReactNode; 
     setProfile(p as Profile | null)
     setSettings(st)
     document.documentElement.dataset.theme = st?.theme === 'light' ? 'light' : 'dark'
-    document.documentElement.dataset.fontFamily = st?.font_family ?? 'lora'
+    document.documentElement.dataset.fontFamily = appFontKey(st?.font_family)
+    document.documentElement.dataset.moodPack = st?.mood_sticker_pack ?? 'emoji'
+    window.dispatchEvent(new Event('mood-pack-change'))
     document.documentElement.dataset.stickerSize = st?.sticker_size ?? 'medium'
     setReady(true)
     onReady?.(st)

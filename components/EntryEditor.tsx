@@ -1,17 +1,19 @@
 'use client'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Check, Heart, ImagePlus, Mic, Square, Sticker, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Check, Heart, ImagePlus, Mic, SmilePlus, Square, Sticker, Trash2, X } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { useApp } from '@/components/AppContext'
 import MoodPicker from '@/components/MoodPicker'
+import MoodSticker from '@/components/MoodSticker'
 import RichText from '@/components/RichText'
-import { BACKGROUNDS, DIARY_FONTS, bgOf, fontCss } from '@/lib/moods'
+import { BACKGROUNDS, DIARY_FONTS, appFontKey, bgOf, customBackgroundCss, customBackgroundPath, customBackgroundValue, fontCss } from '@/lib/moods'
 import StickerPicker, { StickerTray } from '@/components/StickerPicker'
 import { cx, sanitizeHtml, signedUrl, syncDailyMood, todayStr } from '@/lib/utils'
 import { fetchTags, toggleFavourite } from '@/lib/data'
 
 type Img = { id: string; image_path: string; url: string | null }
+type UserWallpaper = { path: string; url: string; name: string }
 
 export default function EntryEditor({ entryId, isNew, initialDate, initialTitle }: { entryId: string; isNew: boolean; initialDate?: string; initialTitle?: string }) {
   const { user, profile, settings } = useApp()
@@ -23,16 +25,20 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
   const [initialHtml, setInitialHtml] = useState('')
   const [mood, setMood] = useState<string | null>(isNew ? profile?.default_mood ?? null : null)
   const [date, setDate] = useState(initialDate ?? todayStr())
-  const [font, setFont] = useState(settings?.font_family ?? 'lora')
+  const [font, setFont] = useState(appFontKey(settings?.font_family))
   const [bg, setBg] = useState('night')
   const [stickers, setStickers] = useState<string[]>([])
   const [showStickerPicker, setShowStickerPicker] = useState(false)
+  const [showMoodPicker, setShowMoodPicker] = useState(false)
   const [tags, setTags] = useState<string[]>([])
   const [tagInput, setTagInput] = useState('')
   const [allTags, setAllTags] = useState<{ id: string; name: string }[]>([])
   const [fav, setFav] = useState(false)
   const [isDraft, setIsDraft] = useState(true)
   const [images, setImages] = useState<Img[]>([])
+  const [userWallpapers, setUserWallpapers] = useState<UserWallpaper[]>([])
+  const [wallpaperBusy, setWallpaperBusy] = useState(false)
+  const [wallpaperError, setWallpaperError] = useState('')
   const [audioPath, setAudioPath] = useState<string | null>(null)
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
   const [recording, setRecording] = useState(false)
@@ -42,6 +48,40 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
   const recorder = useRef<MediaRecorder | null>(null)
   const chunks = useRef<Blob[]>([])
 
+  useEffect(() => {
+    document.documentElement.dataset.entryEditor = 'true'
+    return () => { delete document.documentElement.dataset.entryEditor }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      const client = createClient()
+      const folder = `${user.id}/wallpapers`
+      const { data, error } = await client.storage.from('entry-images').list(folder, {
+        limit: 100,
+        sortBy: { column: 'created_at', order: 'desc' },
+      })
+      if (!active) return
+      if (error) { setWallpaperError(error.message); return }
+      const wallpapers = await Promise.all((data ?? []).filter((file) => file.id).map(async (file) => {
+        const path = `${folder}/${file.name}`
+        const { data: signed, error: signedError } = await client.storage.from('entry-images').createSignedUrl(path, 3600)
+        if (signedError) {
+          if (active) setWallpaperError(signedError.message)
+          return null
+        }
+        return {
+          path,
+          url: signed.signedUrl,
+          name: file.name.replace(/^[\da-f-]{36}-/i, '').replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '),
+        }
+      }))
+      if (active) setUserWallpapers(wallpapers.filter((wallpaper): wallpaper is UserWallpaper => wallpaper !== null))
+    })()
+    return () => { active = false }
+  }, [user.id])
+
   // Load existing entry
   useEffect(() => {
     fetchTags().then(setAllTags)
@@ -50,7 +90,7 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
       const { data } = await sb.from('diary_entries').select('*, entry_tags(tags(id,name)), entry_images(id,image_path)').eq('id', entryId).maybeSingle()
       if (!data) { router.replace('/diary'); return }
       setTitle(data.title); setContent(data.content); setInitialHtml(sanitizeHtml(data.content)); setMood(data.mood); setDate(data.entry_date)
-      setFont(data.font ?? settings?.font_family ?? 'lora'); setBg(data.background ?? 'night'); setStickers(data.stickers ?? []); setFav(data.is_favourite); setIsDraft(data.is_draft)
+      setFont(data.font ?? appFontKey(settings?.font_family)); setBg(data.background ?? 'night'); setStickers(data.stickers ?? []); setFav(data.is_favourite); setIsDraft(data.is_draft)
       setTags((data.entry_tags ?? []).map((t: any) => t.tags?.name).filter(Boolean)); setAudioPath(data.audio_path)
       setImages(await Promise.all((data.entry_images ?? []).map(async (i: any) => ({ ...i, url: await signedUrl('entry-images', i.image_path) }))))
       if (data.audio_path) setAudioUrl(await signedUrl('entry-audio', data.audio_path))
@@ -101,11 +141,42 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
     setTagInput('')
   }
 
-  async function ensureRow() { if (!exists) await save(true) }
+  async function ensureRow() { return exists || await save(true) }
+  async function addCustomWallpaper(file: File | null) {
+    if (!file) return
+    setWallpaperError('')
+    if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) {
+      setWallpaperError('Choose an image file no larger than 8 MB.')
+      return
+    }
+    setWallpaperBusy(true)
+    const safeName = file.name.replace(/[^\w.-]/g, '_')
+    const path = `${user.id}/wallpapers/${crypto.randomUUID()}-${safeName}`
+    const { error } = await sb.storage.from('entry-images').upload(path, file)
+    if (error) {
+      setWallpaperError(error.message)
+      setWallpaperBusy(false)
+      return
+    }
+    const { data, error: urlError } = await sb.storage.from('entry-images').createSignedUrl(path, 3600)
+    if (urlError) {
+      setWallpaperError(urlError.message)
+      setWallpaperBusy(false)
+      return
+    }
+    const wallpaper = { path, url: data.signedUrl, name: file.name.replace(/\.[^.]+$/, '') }
+    setUserWallpapers((current) => [wallpaper, ...current])
+    touch(setBg)(customBackgroundValue(path))
+    setWallpaperBusy(false)
+  }
   async function upload(files: FileList | null) {
-    if (!files?.length) return
-    await ensureRow()
-    for (const f of Array.from(files)) {
+    const selectedFiles = Array.from(files ?? [])
+    if (!selectedFiles.length) return
+    if (!(await ensureRow())) {
+      alert('Save the diary entry before adding photos.')
+      return
+    }
+    for (const f of selectedFiles) {
       if (!f.type.startsWith('image/') || f.size > 8 * 1024 * 1024) { alert(`${f.name}: images only, max 8 MB.`); continue }
       const path = `${user.id}/${entryId}/${crypto.randomUUID()}-${f.name.replace(/[^\w.-]/g, '_')}`
       const { error } = await sb.storage.from('entry-images').upload(path, f)
@@ -151,76 +222,117 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
 
   if (loading) return <p className="muted">Loading entry…</p>
   const b = bgOf(bg)
+  const selectedWallpaperPath = customBackgroundPath(bg)
+  const selectedWallpaper = userWallpapers.find((wallpaper) => wallpaper.path === selectedWallpaperPath)
+  const parsedDate = new Date(`${date}T00:00:00`)
+  const dateDay = date.slice(8)
+  const monthYear = parsedDate.toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
+  const weekday = parsedDate.toLocaleDateString(undefined, { weekday: 'long' })
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold text-white">{isNew ? 'New memory' : 'Edit memory'}</h1>
-        <div className="flex items-center gap-2 text-sm">
-          <span className="muted">{status === 'saving' ? 'Saving…' : status === 'saved' ? (isDraft ? 'Draft saved' : 'Saved') : status === 'error' ? 'Save failed' : ''}</span>
-          {exists && <button className={cx('btn-ghost', fav && 'text-pink-400')} onClick={async () => setFav(await toggleFavourite(user.id, { id: entryId, is_favourite: fav }))}><Heart size={16} fill={fav ? 'currentColor' : 'none'} /></button>}
-          {!isNew && <button className="btn-danger" onClick={remove}><Trash2 size={16} /></button>}
-          <button className="btn-ghost" onClick={() => save(true)}>Save draft</button>
-          <button className="btn-primary" onClick={publish}><Check size={16} /> Save entry</button>
+    <div className="writer-page mx-auto w-full max-w-4xl space-y-4 pb-6">
+      <header className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <button type="button" aria-label="Back to diary" className="btn-ghost !px-3" onClick={() => router.push('/diary')}><ArrowLeft size={18} /><span className="hidden sm:inline">Diary</span></button>
+          <span className="muted truncate text-xs sm:text-sm">{status === 'saving' ? 'Saving…' : status === 'saved' ? (isDraft ? 'Draft saved' : 'Saved') : status === 'error' ? 'Save failed' : isNew ? 'New entry' : 'Edit entry'}</span>
         </div>
-      </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {exists && <button type="button" aria-label={fav ? 'Remove favourite' : 'Add favourite'} className={cx('btn-ghost !px-2.5', fav && 'text-pink-400')} onClick={async () => setFav(await toggleFavourite(user.id, { id: entryId, is_favourite: fav }))}><Heart size={17} fill={fav ? 'currentColor' : 'none'} /></button>}
+          {!isNew && <button type="button" aria-label="Delete entry" className="btn-danger !px-2.5" onClick={remove}><Trash2 size={17} /></button>}
+          <button type="button" className="btn-ghost !px-2.5 sm:!px-4" onClick={() => save(true)}>Draft</button>
+          <button type="button" className="btn-primary !px-3 sm:!px-4" onClick={publish}><Check size={17} /><span className="hidden sm:inline">Save entry</span><span className="sm:hidden">Save</span></button>
+        </div>
+      </header>
 
-      <div className="rounded-2xl border border-white/10 p-5 shadow-xl" style={{ background: b.css, color: 'light' in b && b.light ? '#2b2417' : undefined }}>
-        <div className="mb-3 flex flex-wrap gap-3">
-          <input type="date" className="input !w-auto" value={date} max={todayStr()} onChange={(e) => touch(setDate)(e.target.value)} />
-          <input className="input flex-1 !bg-transparent text-lg font-semibold" placeholder="Title" value={title} onChange={(e) => touch(setTitle)(e.target.value)} style={{ fontFamily: fontCss(font) }} />
+      <section className="writer-sheet relative rounded-2xl border border-white/10 p-4 shadow-xl sm:rounded-3xl sm:p-6" style={{ background: selectedWallpaper ? customBackgroundCss(selectedWallpaper.url) : b.css, color: !selectedWallpaperPath && 'light' in b && b.light ? '#2b2417' : undefined }}>
+        <div className="mb-7 flex items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="text-4xl font-semibold leading-none">{dateDay}</span>
+            <div className="flex flex-col">
+              <span className="text-sm font-medium">{monthYear}</span>
+              <span className="text-sm opacity-70">{weekday}</span>
+              <input aria-label="Entry date" type="date" className="writer-date mt-1" value={date} max={todayStr()} onChange={(e) => touch(setDate)(e.target.value)} />
+            </div>
+          </div>
+          <div className="relative">
+            <button type="button" aria-label="Choose your mood" aria-expanded={showMoodPicker} onClick={() => setShowMoodPicker((open) => !open)} className="flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-black/15 transition hover:bg-white/10">
+              {mood ? <MoodSticker mood={mood} size={34} /> : <SmilePlus size={26} />}
+            </button>
+            {showMoodPicker && (
+              <div className="absolute right-0 top-full z-30 mt-3 w-[min(22rem,calc(100vw-2rem))] rounded-2xl border border-white/15 bg-ink-900 p-4 shadow-2xl">
+                <h2 className="mb-3 font-semibold">How are you feeling?</h2>
+                <MoodPicker value={mood} onChange={(value) => { touch(setMood)(value); setShowMoodPicker(false) }} />
+              </div>
+            )}
+          </div>
         </div>
-        {stickers.length > 0 && <div className="mb-3"><StickerTray stickers={stickers} onRemove={(index) => touch(setStickers)(stickers.filter((_, i) => i !== index))} /></div>}
+
+        <input className="writer-title mb-4 w-full bg-transparent text-2xl font-semibold outline-none placeholder:opacity-45 sm:text-3xl" placeholder="Title" value={title} onChange={(e) => touch(setTitle)(e.target.value)} style={{ fontFamily: fontCss(font) }} />
+        {stickers.length > 0 && <div className="mb-4"><StickerTray stickers={stickers} onRemove={(index) => touch(setStickers)(stickers.filter((_, i) => i !== index))} /></div>}
         <RichText html={initialHtml} onChange={(h) => { setContent(h); setDirty(true) }} fontFamily={fontCss(font)} light={'light' in b && !!b.light} />
-        <div className="mt-3">
-          <button type="button" className="btn-ghost" aria-expanded={showStickerPicker} onClick={() => setShowStickerPicker((open) => !open)}>
-            <Sticker size={16} /> {showStickerPicker ? 'Hide stickers' : 'Add stickers'}
-          </button>
-          {showStickerPicker && <div className="mt-3"><StickerPicker selectedCount={stickers.length} onSelect={(sticker) => touch(setStickers)([...stickers, sticker].slice(0, 12))} /></div>}
-        </div>
-      </div>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <div className="card space-y-3"><span className="label">How are you feeling?</span><MoodPicker value={mood} onChange={touch(setMood)} /></div>
-        <div className="card space-y-3">
-          <span className="label">Tags</span>
-          <div className="flex flex-wrap gap-1.5">{tags.map((t) => <span key={t} className="chip">#{t}<button onClick={() => touch(setTags)(tags.filter((x) => x !== t))}><X size={12} /></button></span>)}</div>
-          <div className="flex gap-2"><input className="input" list="tag-list" placeholder="Add a tag and press Enter" value={tagInput} onChange={(e) => setTagInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTag() } }} /><button className="btn-ghost" onClick={addTag}>Add</button></div>
-          <datalist id="tag-list">{allTags.map((t) => <option key={t.id} value={t.name} />)}</datalist>
+        <div className="writer-actions mt-3 flex items-center justify-between gap-2 border-t border-white/10 pt-3">
+          <button type="button" className="writer-action" aria-expanded={showStickerPicker} onClick={() => setShowStickerPicker((open) => !open)}><Sticker size={18} /><span>Stickers</span></button>
+          <label className="writer-action cursor-pointer"><ImagePlus size={18} /><span>Photo</span><input type="file" accept="image/*" multiple hidden onChange={(e) => { void upload(e.target.files); e.target.value = '' }} /></label>
+          <button type="button" className={cx('writer-action', recording && 'text-red-300')} onClick={toggleRec}>{recording ? <Square size={18} /> : <Mic size={18} />}<span>{recording ? 'Stop' : 'Voice'}</span></button>
         </div>
-        <div className="card space-y-3">
-          <span className="label">Look &amp; feel</span>
-          <div className="flex flex-wrap gap-2">{DIARY_FONTS.map((f) => <button key={f.key} onClick={() => touch(setFont)(f.key)} style={{ fontFamily: f.css }} className={cx('rounded-lg border px-3 py-1.5 text-sm', font === f.key ? 'border-lav-400 bg-lav-500/20' : 'border-ink-600')}>{f.label}</button>)}</div>
-          <div>
-            <span className="label">Theme</span>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {BACKGROUNDS.map((theme) => (
-                <button key={theme.key} type="button" aria-label={`Use ${theme.label} theme`} aria-pressed={bg === theme.key}
-                  onClick={() => touch(setBg)(theme.key)} title={theme.label}
-                  style={{ background: theme.preview }}
-                  className={cx('relative h-20 overflow-hidden rounded-xl border-2 text-left transition', bg === theme.key ? 'border-lav-300 ring-2 ring-lav-400/40' : 'border-white/15 hover:border-lav-300/70')}>
-                  <span className="absolute inset-x-0 bottom-0 bg-black/50 px-2 py-1 text-xs font-medium text-white">{theme.label}</span>
-                </button>
-              ))}
+        {showStickerPicker && <div className="mt-3"><StickerPicker selectedCount={stickers.length} onSelect={(sticker) => touch(setStickers)([...stickers, sticker].slice(0, 12))} /></div>}
+        {audioUrl && <div className="mt-3 flex items-center gap-2"><audio controls src={audioUrl} className="h-10 min-w-0 flex-1" /><button type="button" aria-label="Remove voice note" className="btn-danger !px-3" onClick={removeAudio}><Trash2 size={15} /></button></div>}
+        {images.length > 0 && <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4">{images.map((i) => (
+          <div key={i.id} className="group relative aspect-square overflow-hidden rounded-xl bg-ink-700">
+            {i.url && /* eslint-disable-next-line @next/next/no-img-element */ <img src={i.url} alt="" className="h-full w-full object-cover" />}
+            <button type="button" aria-label="Remove photo" onClick={() => removeImage(i)} className="absolute right-1 top-1 rounded-full bg-black/60 p-1 text-white opacity-100 sm:opacity-0 sm:group-hover:opacity-100"><X size={14} /></button>
+          </div>
+        ))}</div>}
+      </section>
+
+      <details className="card">
+        <summary className="cursor-pointer font-medium">Entry options - tags, font and theme</summary>
+        <div className="mt-4 grid gap-5 lg:grid-cols-2">
+          <div className="space-y-3">
+            <span className="label">Tags</span>
+            <div className="flex flex-wrap gap-1.5">{tags.map((t) => <span key={t} className="chip">#{t}<button type="button" aria-label={`Remove tag ${t}`} onClick={() => touch(setTags)(tags.filter((x) => x !== t))}><X size={12} /></button></span>)}</div>
+            <div className="flex gap-2"><input className="input" list="tag-list" placeholder="Add a tag and press Enter" value={tagInput} onChange={(e) => setTagInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTag() } }} /><button type="button" className="btn-ghost" onClick={addTag}>Add</button></div>
+            <datalist id="tag-list">{allTags.map((t) => <option key={t.id} value={t.name} />)}</datalist>
+          </div>
+          <div className="space-y-3">
+            <span className="label">Writing font</span>
+            <div className="flex flex-wrap gap-2">{DIARY_FONTS.map((f) => <button key={f.key} type="button" onClick={() => touch(setFont)(f.key)} style={{ fontFamily: f.css }} className={cx('rounded-lg border px-3 py-1.5 text-sm', font === f.key ? 'border-lav-400 bg-lav-500/20' : 'border-ink-600')}>{f.label}</button>)}</div>
+          </div>
+          <div className="space-y-3 lg:col-span-2">
+            <span className="label">Page wallpaper</span>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">{BACKGROUNDS.map((theme) => (
+              <button key={theme.key} type="button" aria-label={`Use ${theme.label} wallpaper`} aria-pressed={bg === theme.key}
+                onClick={() => touch(setBg)(theme.key)} title={theme.label} style={{ background: theme.preview }}
+                className={cx('relative h-20 overflow-hidden rounded-xl border-2 text-left transition', bg === theme.key ? 'border-lav-300 ring-2 ring-lav-400/40' : 'border-white/15 hover:border-lav-300/70')}>
+                <span className="absolute inset-x-0 bottom-0 bg-black/50 px-2 py-1 text-xs font-medium text-white">{theme.label}</span>
+              </button>
+            ))}</div>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-medium">Your wallpapers</span>
+                <label className={cx('btn-ghost cursor-pointer !px-3 !py-1.5 text-sm', wallpaperBusy && 'pointer-events-none opacity-60')}>
+                  {wallpaperBusy ? 'Uploading…' : 'Add your own'}
+                  <input type="file" accept="image/*" hidden disabled={wallpaperBusy} onChange={(e) => { void addCustomWallpaper(e.target.files?.[0] ?? null); e.currentTarget.value = '' }} />
+                </label>
+              </div>
+              {userWallpapers.length > 0 && (
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+                  {userWallpapers.map((wallpaper) => (
+                    <button key={wallpaper.path} type="button" aria-label={`Use ${wallpaper.name} wallpaper`} aria-pressed={selectedWallpaperPath === wallpaper.path}
+                      onClick={() => touch(setBg)(customBackgroundValue(wallpaper.path))}
+                      className={cx('relative h-20 overflow-hidden rounded-xl border-2 text-left transition', selectedWallpaperPath === wallpaper.path ? 'border-lav-300 ring-2 ring-lav-400/40' : 'border-white/15 hover:border-lav-300/70')}
+                      style={{ background: `url("${wallpaper.url}") center/cover` }}>
+                      <span className="absolute inset-x-0 bottom-0 truncate bg-black/55 px-2 py-1 text-xs font-medium text-white">{wallpaper.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {wallpaperBusy && <p role="status" className="muted text-xs">Uploading wallpaper…</p>}
+              {wallpaperError && <p role="alert" className="text-xs text-red-300">{wallpaperError}</p>}
             </div>
           </div>
         </div>
-        <div className="card space-y-3">
-          <span className="label">Photos &amp; voice note</span>
-          <div className="flex flex-wrap gap-2">
-            <label className="btn-ghost cursor-pointer"><ImagePlus size={16} /> Add photos<input type="file" accept="image/*" multiple hidden onChange={(e) => { upload(e.target.files); e.target.value = '' }} /></label>
-            <button className={cx('btn-ghost', recording && 'border-red-400 text-red-300')} onClick={toggleRec}>{recording ? <><Square size={14} /> Stop recording</> : <><Mic size={16} /> Record voice note</>}</button>
-          </div>
-          {audioUrl && <div className="flex items-center gap-2"><audio controls src={audioUrl} className="h-10 flex-1" /><button className="btn-danger" onClick={removeAudio}><Trash2 size={14} /></button></div>}
-          <div className="grid grid-cols-3 gap-2">
-            {images.map((i) => (
-              <div key={i.id} className="group relative aspect-square overflow-hidden rounded-xl bg-ink-700">
-                {i.url && /* eslint-disable-next-line @next/next/no-img-element */ <img src={i.url} alt="" className="h-full w-full object-cover" />}
-                <button onClick={() => removeImage(i)} className="absolute right-1 top-1 rounded-full bg-black/60 p-1 opacity-0 group-hover:opacity-100"><X size={14} /></button>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+      </details>
     </div>
   )
 }

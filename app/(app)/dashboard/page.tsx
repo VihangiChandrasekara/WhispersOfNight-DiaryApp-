@@ -2,10 +2,9 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { format, startOfMonth } from 'date-fns'
-import { Flame, PenLine, BookOpen, Heart, Smile } from 'lucide-react'
+import { Flame, PenLine, Heart } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { useApp } from '@/components/AppContext'
-import MoodPicker from '@/components/MoodPicker'
 import EntryCard, { EntryRow } from '@/components/EntryCard'
 import { MoodDistribution } from '@/components/MoodCharts'
 import { fetchEntries } from '@/lib/data'
@@ -41,11 +40,6 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  async function pick(k: string | null) {
-    setMood(k)
-    if (k) await sb.from('daily_moods').upsert({ user_id: user.id, mood: k, mood_date: todayStr() }, { onConflict: 'user_id,mood_date' })
-    else await sb.from('daily_moods').delete().eq('mood_date', todayStr())
-  }
   const hour = new Date().getHours()
   const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
   const name = profile?.username || user.email?.split('@')[0]
@@ -60,22 +54,18 @@ export default function Dashboard() {
         </div>
       </section>
       <div className="grid gap-3 sm:grid-cols-3">
-        <div className="card flex items-center gap-3">
+        <Link href="/stats" aria-label={`${streak} ${streak === 1 ? 'day' : 'days'} writing streak. View statistics.`} className="card flex items-center gap-3 transition hover:border-lav-400/50">
           <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-orange-400/10"><Flame className="text-orange-400" /></span>
           <div><div className="text-xl font-semibold text-white">{streak} {streak === 1 ? 'Day' : 'Days'}</div><div className="muted text-xs">Writing streak</div></div>
-        </div>
-        <div className="card flex items-center gap-3">
+        </Link>
+        <Link href="/diary" aria-label={`${month} memories this month, ${total} total. View diary.`} className="card flex items-center gap-3 transition hover:border-lav-400/50">
           <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-lav-500/15"><PenLine className="text-lav-300" /></span>
           <div><div className="text-xl font-semibold text-white">{month} <span className="muted text-xs font-normal">this month</span></div><div className="muted text-xs">{total} total memories</div></div>
-        </div>
+        </Link>
         <Link href="/mood" className="card flex items-center gap-3 transition hover:border-lav-400/50">
           <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-400/10"><MoodSticker mood={mood ?? 'calm'} size={36} /></span>
           <div><div className="font-semibold text-white">{moodOf(mood)?.label ?? 'Check in'}</div><div className="muted text-xs">Today&apos;s mood</div></div>
         </Link>
-      </div>
-      <div className="card space-y-3 py-4">
-        <div className="flex items-center gap-2"><Smile className="text-lav-300" size={18} /><span className="font-medium text-white">How are you feeling today?</span>{mood && <span className="muted text-sm">- {moodOf(mood)?.label}</span>}</div>
-        <MoodPicker value={mood} onChange={pick} />
       </div>
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_15rem]">
         <section className="min-w-0 space-y-3">

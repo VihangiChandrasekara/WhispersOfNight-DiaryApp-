@@ -232,3 +232,36 @@ html[data-theme='light'] .profile-setting-summary:hover { background: #f8f6ff; }
 .prose-entry ol { list-style: decimal; padding-left: 1.4rem; }
 .prose-entry h2 { font-size: 1.4rem; font-weight: 700; margin: .6rem 0; }
 .prose-entry blockquote { border-left: 3px solid #bd95ff; padding-left: .8rem; opacity: .85; }
+.writer-date {
+  width: 9.5rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: .75rem;
+  opacity: .72;
+}
+.writer-title { color: inherit; }
+.writer-title::placeholder { color: currentColor; opacity: .45; }
+.writer-action {
+  display: inline-flex;
+  min-width: 4.5rem;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  border-radius: .75rem;
+  padding: .5rem .65rem;
+  color: inherit;
+  font-size: .8rem;
+  opacity: .88;
+}
+.writer-action:hover { background: rgba(255,255,255,.1); opacity: 1; }
+.writer-format-toolbar { scrollbar-width: none; }
+.writer-format-toolbar::-webkit-scrollbar { display: none; }
+@media (max-width: 767px) {
+  html[data-entry-editor='true'] .app-topbar,
+  html[data-entry-editor='true'] nav.sidebar,
+  html[data-entry-editor='true'] a[aria-label='New entry'] { display: none; }
+  html[data-entry-editor='true'] main { padding-top: .75rem !important; padding-bottom: 1rem !important; }
+  .writer-sheet { min-height: calc(100dvh - 5rem); }
+  .writer-format-toolbar { position: sticky; bottom: .25rem; }
+}

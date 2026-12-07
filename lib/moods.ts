@@ -62,11 +62,47 @@ export const MOODS = [
     score: 1,
     color: "#f87171",
   },
+  {
+    key: "confident",
+    sticker: "/stickers/emoji/10.webp",
+    label: "Confident",
+    score: 5,
+    color: "#c084fc",
+  },
+  {
+    key: "confused",
+    sticker: "/stickers/emoji/11.webp",
+    label: "Confused",
+    score: 2,
+    color: "#818cf8",
+  },
+  {
+    key: "surprised",
+    sticker: "/stickers/emoji/12.webp",
+    label: "Surprised",
+    score: 4,
+    color: "#f472b6",
+  },
 ] as const;
 
 export const moodOf = (key?: string | null) => MOODS.find((m) => m.key === key);
 
 export const FONTS = [
+  { key: "lora", label: "Original", css: '"Lora", Georgia, serif' },
+  {
+    key: "playfair",
+    label: "Classic serif",
+    css: '"Playfair Display", Georgia, serif',
+  },
+  { key: "poppins", label: "Clean sans", css: '"Poppins", system-ui, sans-serif' },
+  { key: "caveat", label: "Handwritten", css: '"Caveat", cursive' },
+  {
+    key: "special-elite",
+    label: "Typewriter",
+    css: '"Special Elite", "Courier New", monospace',
+  },
+] as const;
+export const DIARY_FONTS = [
   { key: "lora", label: "Lora", css: '"Lora", Georgia, serif' },
   {
     key: "playfair",
@@ -86,7 +122,6 @@ export const FONTS = [
     css: '"Special Elite", "Courier New", monospace',
   },
 ] as const;
-export const DIARY_FONTS = FONTS;
 const LEGACY_FONTS = [
   { key: "serif", css: 'Georgia, "Times New Roman", serif' },
   { key: "sans", css: "Inter, system-ui, sans-serif" },
@@ -96,8 +131,27 @@ const LEGACY_FONTS = [
   },
   { key: "mono", css: '"Courier New", ui-monospace, monospace' },
 ] as const;
+export const appFontKey = (key?: string | null) => {
+  const legacyKeys: Record<string, string> = {
+    serif: "playfair",
+    sans: "poppins",
+    hand: "caveat",
+    mono: "special-elite",
+    "dancing-script": "lora",
+  };
+  const normalized = key ? legacyKeys[key] ?? key : "lora";
+  return FONTS.some((font) => font.key === normalized) ? normalized : "lora";
+};
 export const fontCss = (k?: string | null) =>
-  [...FONTS, ...LEGACY_FONTS].find((f) => f.key === k)?.css ?? FONTS[0].css;
+  [...DIARY_FONTS, ...LEGACY_FONTS].find((f) => f.key === k)?.css ?? DIARY_FONTS[0].css;
+
+const wallpaperBackground = (key: string, label: string, file: string, light = false) => {
+  const image = `url('/wallpapers/${file}') center/cover`;
+  const overlay = light
+    ? "linear-gradient(rgba(255,250,238,.12),rgba(255,250,238,.2))"
+    : "linear-gradient(rgba(8,6,25,.28),rgba(8,6,25,.42))";
+  return { key, label, preview: image, css: `${overlay},${image}`, ...(light ? { light: true } : {}) };
+};
 
 export const BACKGROUNDS = [
   {
@@ -151,9 +205,34 @@ export const BACKGROUNDS = [
     css: "linear-gradient(rgba(245,255,242,.12),rgba(245,255,242,.22)),url('/themes/meadow.svg') center/cover",
     light: true,
   },
+  wallpaperBackground("wallpaper-beige-journal", "Beige Journal", "beige-journal.jpeg", true),
+  wallpaperBackground("wallpaper-lavender-collage", "Lavender Collage", "lavender-collage.jpeg", true),
+  wallpaperBackground("wallpaper-paper-texture", "Paper Texture", "paper-texture.jpeg", true),
+  wallpaperBackground("wallpaper-purple-floral", "Purple Florals", "purple-floral-frame.jpeg", true),
+  wallpaperBackground("wallpaper-smoky-frame", "Smoky Frame", "smoky-black-frame.jpeg"),
+  wallpaperBackground("wallpaper-lanterns", "Hanging Lanterns", "hanging-lanterns.jpeg"),
+  wallpaperBackground("wallpaper-beige-floral", "Beige Florals", "beige-floral.jpeg", true),
+  wallpaperBackground("wallpaper-moon-cat", "Moonlit Cat", "moon-cat-night.jpeg"),
+  wallpaperBackground("wallpaper-wood-lights", "Fairy Lights", "wood-fairy-lights.jpeg"),
+  wallpaperBackground("wallpaper-burgundy-leaves", "Burgundy Leaves", "burgundy-leaves.jpeg"),
+  wallpaperBackground("wallpaper-black-gold", "Black & Gold", "black-gold-celestial.jpeg"),
+  wallpaperBackground("wallpaper-spiderweb", "Spiderweb Paper", "spiderweb-paper.jpeg", true),
+  wallpaperBackground("wallpaper-red-sword", "Red Sword", "red-sword.jpeg"),
+  wallpaperBackground("wallpaper-red-lightning", "Red Lightning", "red-lightning.jpeg"),
+  wallpaperBackground("wallpaper-red-sun", "Red Sun", "red-sun-mountain.jpeg"),
+  wallpaperBackground("wallpaper-gold-eclipse", "Gold Eclipse", "gold-eclipse.jpeg"),
+  wallpaperBackground("wallpaper-aurora-lake", "Aurora Lake", "aurora-mountain-lake.png"),
+  wallpaperBackground("wallpaper-violet-ocean", "Violet Ocean", "moonlit-violet-ocean.png"),
+  wallpaperBackground("wallpaper-violet-lake", "Violet Mountain Lake", "moonlit-violet-mountain-lake.png"),
+  wallpaperBackground("wallpaper-starry-lake", "Starry Purple Lake", "starry-purple-lake.png"),
 ] as const;
 export const bgOf = (k?: string | null) =>
   BACKGROUNDS.find((b) => b.key === k) ?? BACKGROUNDS[0];
+export const customBackgroundPath = (value?: string | null) =>
+  value?.startsWith("custom:") ? value.slice("custom:".length) : null;
+export const customBackgroundValue = (path: string) => `custom:${path}`;
+export const customBackgroundCss = (url: string) =>
+  `linear-gradient(rgba(8,6,25,.28),rgba(8,6,25,.42)),url("${url}") center/cover`;
 
 export const STICKERS = [
   "🌙",

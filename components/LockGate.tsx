@@ -2,16 +2,71 @@
 import { useEffect, useState } from 'react'
 import { Fingerprint, Lock } from 'lucide-react'
 import { useApp } from '@/components/AppContext'
-import { hashPin, isUnlocked, setUnlocked, verifyBiometric } from '@/lib/lock'
+import { autoLockDelay, getLastActivity, hashPin, isUnlocked, recordLockActivity, setUnlocked, verifyBiometric } from '@/lib/lock'
 
 export default function LockGate({ children }: { children: React.ReactNode }) {
   const { settings } = useApp()
   const needsLock = !!(settings?.lock_enabled && settings.pin_hash)
+  const delay = autoLockDelay(settings?.auto_lock_timeout)
   const [open, setOpen] = useState(false)
   const [pin, setPin] = useState('')
   const [err, setErr] = useState('')
 
-  useEffect(() => { setOpen(!needsLock || isUnlocked()) }, [needsLock])
+  useEffect(() => {
+    let unlocked = isUnlocked()
+    if (unlocked && delay > 0) {
+      const lastActivity = getLastActivity()
+      if (lastActivity && Date.now() - lastActivity >= delay) {
+        setUnlocked(false)
+        unlocked = false
+      }
+    }
+    setOpen(!needsLock || unlocked)
+  }, [needsLock, delay])
+
+  useEffect(() => {
+    if (!needsLock || !open) return
+    let timer: number | undefined
+
+    const lock = () => {
+      setUnlocked(false)
+      setOpen(false)
+      setPin('')
+      setErr('')
+    }
+
+    const scheduleLock = () => {
+      window.clearTimeout(timer)
+      if (delay === 0) return
+      const lastActivity = getLastActivity() ?? Date.now()
+      const remaining = delay - (Date.now() - lastActivity)
+      if (remaining <= 0) lock()
+      else timer = window.setTimeout(lock, remaining)
+    }
+
+    const onActivity = () => {
+      recordLockActivity()
+      scheduleLock()
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && delay === 0) lock()
+      else scheduleLock()
+    }
+
+    scheduleLock()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('pointerdown', onActivity)
+    window.addEventListener('keydown', onActivity)
+    window.addEventListener('touchstart', onActivity)
+
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pointerdown', onActivity)
+      window.removeEventListener('keydown', onActivity)
+      window.removeEventListener('touchstart', onActivity)
+    }
+  }, [needsLock, open, delay])
 
   async function tryPin(value: string) {
     if (!settings?.pin_hash || !settings.pin_salt) return

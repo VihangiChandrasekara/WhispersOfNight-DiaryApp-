@@ -49,8 +49,8 @@ export default function RichText({ html, onChange, fontFamily, light }: { html: 
   )
 
   return (
-    <div>
-      <div className="mb-2 flex flex-wrap items-center gap-0.5 rounded-xl border border-white/10 bg-black/20 p-1">
+    <div className="flex flex-col">
+      <div className="writer-format-toolbar order-2 z-20 -mx-1 mt-3 flex flex-nowrap items-center gap-0.5 overflow-x-auto rounded-xl border border-white/10 bg-ink-950/95 p-1 shadow-xl backdrop-blur md:mx-0">
         <B c="bold" icon={Bold} label="Bold" />
         <B c="italic" icon={Italic} label="Italic" />
         <B c="underline" icon={Underline} label="Underline" />
@@ -60,7 +60,7 @@ export default function RichText({ html, onChange, fontFamily, light }: { html: 
           <option value="4">Large</option>
           <option value="5">Extra Large</option>
         </select>
-        <span role="group" aria-label="Text colour" className="flex items-center gap-1 px-1">
+        <span role="group" aria-label="Text colour" className="flex shrink-0 items-center gap-1 px-1">
           <span className="muted text-xs">Text</span>
           {TEXT_COLORS.map((color) => (
             <button key={color.value} type="button" aria-label={`${color.label} text`} title={`${color.label} text`} onMouseDown={(e) => e.preventDefault()} onClick={() => cmd('foreColor', color.value)}
@@ -77,7 +77,7 @@ export default function RichText({ html, onChange, fontFamily, light }: { html: 
         <B c="formatBlock" v="blockquote" icon={Quote} label="Quote" />
         <B c="removeFormat" icon={Eraser} label="Clear formatting" />
       </div>
-      <div ref={ref} className="rich" contentEditable suppressContentEditableWarning data-placeholder="Dear Diary…"
+      <div ref={ref} className="rich order-1" contentEditable suppressContentEditableWarning data-placeholder="Start writing here…"
         style={{ fontFamily, color: light ? '#2b2417' : undefined }}
         onMouseUp={rememberSelection}
         onKeyUp={rememberSelection}

@@ -22,10 +22,12 @@ export type Settings = {
   lock_enabled: boolean | null
   pin_hash: string | null
   pin_salt: string | null
+  auto_lock_timeout: string | null
   biometric_credential_id: string | null
   reminder_enabled: boolean | null
   reminder_time: string | null
   font_family: string | null
+  mood_sticker_pack: string | null
   sticker_size?: string | null
 }
 export type Profile = {

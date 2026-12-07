@@ -16,7 +16,32 @@ export async function hashPin(pin: string, saltB64?: string) {
 }
 
 export const isUnlocked = () => typeof window !== 'undefined' && sessionStorage.getItem('dd_unlocked') === '1'
-export const setUnlocked = (v: boolean) => (v ? sessionStorage.setItem('dd_unlocked', '1') : sessionStorage.removeItem('dd_unlocked'))
+export const getLastActivity = () => {
+  if (typeof window === 'undefined') return null
+  const value = Number(sessionStorage.getItem('dd_last_activity'))
+  return Number.isFinite(value) && value > 0 ? value : null
+}
+export const recordLockActivity = () => {
+  if (typeof window !== 'undefined') sessionStorage.setItem('dd_last_activity', String(Date.now()))
+}
+export const autoLockDelay = (value?: string | null) => {
+  switch (value) {
+    case '1m': return 60_000
+    case '5m': return 5 * 60_000
+    case '15m': return 15 * 60_000
+    default: return 0
+  }
+}
+export const setUnlocked = (v: boolean) => {
+  if (typeof window === 'undefined') return
+  if (v) {
+    sessionStorage.setItem('dd_unlocked', '1')
+    recordLockActivity()
+  } else {
+    sessionStorage.removeItem('dd_unlocked')
+    sessionStorage.removeItem('dd_last_activity')
+  }
+}
 
 export const biometricSupported = async () =>
   typeof window !== 'undefined' && !!window.PublicKeyCredential &&

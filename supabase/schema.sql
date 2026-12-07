@@ -7,14 +7,14 @@ create table if not exists public.profiles (
   email text,
   avatar_path text,
   about_me text not null default '',
-  default_mood text not null default 'happy' check (default_mood in ('happy','excited','calm','grateful','neutral','tired','anxious','sad','angry')),
+  default_mood text not null default 'happy' check (default_mood in ('happy','excited','calm','grateful','neutral','tired','anxious','sad','angry','confident','confused','surprised')),
   journaling_goal integer not null default 5 check (journaling_goal between 1 and 7),
   created_at timestamptz default now()
 );
 
 alter table public.profiles add column if not exists about_me text not null default '';
 alter table public.profiles add column if not exists default_mood text not null default 'happy'
-  check (default_mood in ('happy','excited','calm','grateful','neutral','tired','anxious','sad','angry'));
+  check (default_mood in ('happy','excited','calm','grateful','neutral','tired','anxious','sad','angry','confident','confused','surprised'));
 alter table public.profiles add column if not exists journaling_goal integer not null default 5
   check (journaling_goal between 1 and 7);
 
@@ -75,12 +75,27 @@ create table if not exists public.daily_moods (
   unique (user_id, mood_date)
 );
 
+create table if not exists public.special_moments (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  title text not null check (char_length(title) between 1 and 120),
+  moment_date date not null,
+  repeats_yearly boolean not null default false,
+  reminder_days_before integer check (reminder_days_before in (0, 1, 7)),
+  created_at timestamptz not null default now()
+);
+create index if not exists special_moments_user_date on public.special_moments(user_id, moment_date);
+
 create table if not exists public.user_settings (
   user_id uuid primary key references auth.users(id) on delete cascade,
   theme text default 'night',
   lock_enabled boolean default false,
   pin_hash text,
   pin_salt text,
+  auto_lock_timeout text not null default 'immediate'
+    check (auto_lock_timeout in ('immediate','1m','5m','15m')),
+  mood_sticker_pack text not null default 'emoji'
+    check (mood_sticker_pack in ('journal','emoji','frog','unicorn','ghost')),
   biometric_credential_id text,
   reminder_enabled boolean default false,
   reminder_time text default '21:00',
@@ -89,6 +104,10 @@ create table if not exists public.user_settings (
 );
 alter table public.user_settings add column if not exists font_family text not null default 'lora'
   check (font_family in ('lora','playfair','caveat','dancing-script','poppins','special-elite'));
+alter table public.user_settings add column if not exists auto_lock_timeout text not null default 'immediate'
+  check (auto_lock_timeout in ('immediate','1m','5m','15m'));
+alter table public.user_settings add column if not exists mood_sticker_pack text not null default 'emoji'
+  check (mood_sticker_pack in ('journal','emoji','frog','unicorn','ghost'));
 
 -- Row Level Security: every user only sees their own rows
 alter table public.profiles enable row level security;
@@ -98,6 +117,7 @@ alter table public.tags enable row level security;
 alter table public.entry_tags enable row level security;
 alter table public.favourites enable row level security;
 alter table public.daily_moods enable row level security;
+alter table public.special_moments enable row level security;
 alter table public.user_settings enable row level security;
 
 create policy "own profile" on public.profiles for all using (auth.uid() = id) with check (auth.uid() = id);
@@ -106,6 +126,8 @@ create policy "own images" on public.entry_images for all using (auth.uid() = us
 create policy "own tags" on public.tags for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "own favourites" on public.favourites for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "own moods" on public.daily_moods for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+drop policy if exists "own special moments" on public.special_moments;
+create policy "own special moments" on public.special_moments for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "own settings" on public.user_settings for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "own entry_tags" on public.entry_tags for all
   using (exists (select 1 from public.diary_entries e where e.id = entry_id and e.user_id = auth.uid()))
