@@ -7,6 +7,7 @@ export const metadata: Metadata = {
   description: 'Write • Reflect • Remember - your private digital diary.',
   manifest: '/manifest.webmanifest',
   appleWebApp: { capable: true, title: 'Whispers of Night', statusBarStyle: 'black-translucent' },
+  other: { 'mobile-web-app-capable': 'yes' },
   icons: { icon: '/icons/whispers-book-logo-192.png', apple: '/icons/whispers-book-logo-192.png' },
 }
 export const viewport: Viewport = { themeColor: '#080617', width: 'device-width', initialScale: 1 }
