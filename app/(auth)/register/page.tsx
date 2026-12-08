@@ -1,17 +1,21 @@
 'use client'
 import { useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { Eye, EyeOff, Mail } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import AuthShell from '@/components/AuthShell'
+import { unlockAccountVault } from '@/lib/e2ee-auth'
 
 export default function Register() {
+  const router = useRouter()
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
+  const [acceptsPasswordLoss, setAcceptsPasswordLoss] = useState(false)
   const [err, setErr] = useState('')
   const [info, setInfo] = useState('')
   const [busy, setBusy] = useState(false)
@@ -21,15 +25,39 @@ export default function Register() {
     setErr('')
     if (password.length < 8) return setErr('Password must be at least 8 characters.')
     if (password !== confirmPassword) return setErr('Passwords do not match.')
+    if (!acceptsPasswordLoss) return setErr('Confirm that you understand a password reset or change makes your encrypted diary unrecoverable.')
     setBusy(true)
-    const { data, error } = await createClient().auth.signUp({
+    const sb = createClient()
+    const { data, error } = await sb.auth.signUp({
       email, password,
       options: { data: { username }, emailRedirectTo: `${location.origin}/dashboard` },
     })
-    setBusy(false)
-    if (error) return setErr(error.message)
-    if (data.session) location.href = '/dashboard'
-    else setInfo('Account created. Check your email to confirm, then sign in.')
+    if (error) {
+      setBusy(false)
+      return setErr(error.message)
+    }
+    if (data.session) {
+      try {
+        await unlockAccountVault(data.session.user.id, password)
+        setPassword('')
+        setConfirmPassword('')
+        router.replace('/dashboard')
+        router.refresh()
+      } catch (cause) {
+        const { error: signOutError } = await sb.auth.signOut()
+        const detail = cause instanceof Error ? cause.message : 'Could not initialize diary encryption.'
+        setPassword('')
+        setConfirmPassword('')
+        setErr(signOutError ? `${detail} Sign-out also failed: ${signOutError.message}` : detail)
+      } finally {
+        setBusy(false)
+      }
+    } else {
+      setBusy(false)
+      setPassword('')
+      setConfirmPassword('')
+      setInfo('Account created. Check your email to confirm, then sign in. Your account password also protects your diary; if it is reset or changed, encrypted entries cannot be recovered.')
+    }
   }
   return (
     <AuthShell title="Create Account" subtitle="Begin your personal diary today">
@@ -66,6 +94,10 @@ export default function Register() {
               </button>
             </div>
           </div>
+          <label className="flex items-start gap-2 text-xs text-amber-100">
+            <input type="checkbox" className="mt-0.5" checked={acceptsPasswordLoss} onChange={(e) => setAcceptsPasswordLoss(e.target.checked)} />
+            <span>I understand that forgetting, resetting, or changing my account password makes my encrypted diary unrecoverable. Supabase Auth receives my password, so this is not E2EE against the authentication service.</span>
+          </label>
           {err && <p role="alert" className="text-sm text-red-300">{err}</p>}
           <button className="btn-primary w-full" disabled={busy}>{busy ? 'Creating…' : 'Sign Up'}</button>
           <p className="text-center text-xs text-slate-400">

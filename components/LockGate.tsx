@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react'
 import { Fingerprint, Lock } from 'lucide-react'
 import { useApp } from '@/components/AppContext'
 import { autoLockDelay, getLastActivity, hashPin, isUnlocked, recordLockActivity, setUnlocked, verifyBiometric } from '@/lib/lock'
-import { clearActiveVault } from '@/lib/e2ee'
 
 export default function LockGate({ children }: { children: React.ReactNode }) {
   const { settings } = useApp()
@@ -31,7 +30,6 @@ export default function LockGate({ children }: { children: React.ReactNode }) {
 
     const lock = () => {
       setUnlocked(false)
-      clearActiveVault()
       setOpen(false)
       setPin('')
       setErr('')

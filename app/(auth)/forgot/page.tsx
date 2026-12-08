@@ -16,6 +16,7 @@ export default function Forgot() {
   return (
     <AuthShell title="Reset password" subtitle="We'll email you a link to choose a new password.">
       <form onSubmit={submit} className="space-y-4">
+        <p className="text-sm text-amber-100">Your account password unlocks your encrypted diary. Resetting it permanently makes existing entries unreadable; there is no recovery key.</p>
         <input className="input" type="email" required placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
         {err && <p className="text-sm text-red-400">{err}</p>}
         {msg && <p className="text-sm text-emerald-300">{msg}</p>}

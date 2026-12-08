@@ -5,7 +5,7 @@ Next.js 14 + TypeScript + Tailwind + Supabase (Auth, Postgres, Storage, RLS) PWA
 ## 1. Supabase setup
 1. Create a project at supabase.com.
 2. SQL Editor → paste and run `supabase/schema.sql` (tables, RLS policies, storage buckets, sign-up trigger, account-deletion function).
-   For an existing database, run `supabase/e2ee-schema-migration.sql` before enabling encryption, and `supabase/profile-settings-migration.sql` for profile preferences. Back up the database first. The E2EE migration only prepares the schema; the app encrypts existing rows in the browser after the user saves a recovery key and unlocks the vault.
+   For an existing database, run `supabase/e2ee-schema-migration.sql` before enabling encryption, and `supabase/profile-settings-migration.sql` for profile preferences. Back up the database first. The E2EE migration only prepares the schema; the app encrypts existing rows in the browser after the user signs in.
 3. Authentication → URL Configuration: set Site URL to your Vercel URL (and add `http://localhost:3000/**` and `https://YOUR-APP.vercel.app/**` as redirect URLs). For quick testing you may turn off "Confirm email".
 4. Project Settings → API: copy the Project URL and anon key.
 
@@ -34,8 +34,8 @@ Open the site on Android Chrome → menu → "Install app" (PWA).
 ## Security notes
 - All tables have RLS (`auth.uid() = user_id`); storage buckets are private with per-user folders and signed URLs.
 - The PIN/biometric lock is a device-level privacy screen (PBKDF2-hashed PIN), not a substitute for RLS or encryption.
-- Diary entries, moods, special moments, photos, and voice notes are encrypted in the browser before upload. Vault unlock uses a passkey with WebAuthn PRF; save the recovery key offline to add a passkey on another device or domain. Passkeys are tied to the app domain, and browser/authenticator support for PRF is required.
-- If both the registered passkeys and recovery key are lost, encrypted diary data cannot be recovered. Profile details, email, avatar, app preferences, and downloaded backups are not end-to-end encrypted. Old database backups may retain plaintext until they expire.
+- Diary entries, moods, special moments, photos, and voice notes are encrypted in the browser before upload. The app derives a vault-wrapping key from the account password with PBKDF2 and a random per-user salt.
+- Forgetting, resetting, or changing the account password makes the encrypted diary unrecoverable. Supabase Auth receives the password for sign-in, so this is not end-to-end encryption against the authentication service. Profile details, email, avatar, app preferences, and downloaded backups are not end-to-end encrypted. Old database backups may retain plaintext until they expire.
 - Backups exclude photos and voice notes. PDF export supports Latin characters only.
 - Reminders fire only while the app/browser is running (no server push).
 - Diary font families are loaded from Google Fonts. Lora, Playfair Display, Caveat, Dancing Script and Poppins use the SIL Open Font License 1.1; Special Elite uses the Apache License 2.0.

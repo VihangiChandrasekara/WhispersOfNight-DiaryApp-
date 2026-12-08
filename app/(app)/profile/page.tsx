@@ -7,6 +7,7 @@ import { createClient } from '@/lib/supabase/client'
 import { useApp } from '@/components/AppContext'
 import { MOODS, moodOf } from '@/lib/moods'
 import { setUnlocked } from '@/lib/lock'
+import { clearActiveVault } from '@/lib/e2ee'
 import { signedUrl } from '@/lib/utils'
 import MoodSticker from '@/components/MoodSticker'
 import ProfileSettingRow from '@/components/ProfileSettingRow'
@@ -132,11 +133,20 @@ export default function Profile() {
   async function changePassword() {
     if (password.length < 8) return setMessage('Password must be at least 8 characters.')
     if (password !== confirmPassword) return setMessage('Passwords do not match.')
+    if (!window.confirm('Changing your account password makes the encrypted diary unrecoverable. Continue?')) return
     const { error } = await sb.auth.updateUser({ password })
     if (error) return setMessage(error.message)
     setPassword('')
     setConfirmPassword('')
-    setMessage('Password changed.')
+    clearActiveVault(user.id)
+    setUnlocked(false)
+    const { error: signOutError } = await sb.auth.signOut()
+    if (signOutError) {
+      await reload()
+      return setMessage(`Password changed, but sign-out failed: ${signOutError.message}`)
+    }
+    router.replace('/login')
+    router.refresh()
   }
 
   async function logout() {
@@ -231,6 +241,7 @@ export default function Profile() {
         </div>
         <ProfileRow icon={LockKeyhole} title="Change Password" value="Update your account password">
           <div className="space-y-3">
+            <p className="muted text-xs">Changing your password makes your existing encrypted diary unreadable. There is no recovery key.</p>
             <input className="input" type="password" autoComplete="new-password" placeholder="New password (min 8 characters)" value={password} onChange={(e) => setPassword(e.target.value)} />
             <input className="input" type="password" autoComplete="new-password" placeholder="Confirm new password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
             <button type="button" className="btn-primary" onClick={changePassword}>Update password</button>

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { Eye, EyeOff, Mail } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import AuthShell from '@/components/AuthShell'
+import { unlockAccountVault } from '@/lib/e2ee-auth'
 
 export default function Login() {
   const router = useRouter()
@@ -16,11 +17,27 @@ export default function Login() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    setBusy(true); setErr('')
-    const { error } = await createClient().auth.signInWithPassword({ email, password })
-    setBusy(false)
-    if (error) return setErr(error.message)
-    router.replace('/dashboard'); router.refresh()
+    setBusy(true)
+    setErr('')
+    const sb = createClient()
+    const { data, error } = await sb.auth.signInWithPassword({ email, password })
+    if (error || !data.user) {
+      setBusy(false)
+      return setErr(error?.message ?? 'Could not sign in.')
+    }
+    try {
+      await unlockAccountVault(data.user.id, password)
+      setPassword('')
+      router.replace('/dashboard')
+      router.refresh()
+    } catch (cause) {
+      const { error: signOutError } = await sb.auth.signOut()
+      const detail = cause instanceof Error ? cause.message : 'Could not unlock the encrypted diary.'
+      setPassword('')
+      setErr(signOutError ? `${detail} Sign-out also failed: ${signOutError.message}` : detail)
+    } finally {
+      setBusy(false)
+    }
   }
   return (
     <AuthShell title="Welcome Back" subtitle="Sign in to continue your journey">
@@ -44,6 +61,7 @@ export default function Login() {
             <Link href="/forgot" className="text-lav-300 hover:text-white">Forgot Password?</Link>
           </div>
         </div>
+        <p className="muted text-xs">Your account password unlocks your encrypted diary. Resetting or changing it makes existing entries unrecoverable. Supabase Auth receives your password, so this is not E2EE against the authentication service.</p>
         {err && <p role="alert" className="text-sm text-red-300">{err}</p>}
         <button className="btn-primary w-full" disabled={busy}>{busy ? 'Signing in…' : 'Login'}</button>
         <div className="auth-divider flex items-center gap-3 py-1 text-xs text-slate-400">OR</div>
