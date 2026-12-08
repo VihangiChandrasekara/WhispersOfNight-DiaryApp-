@@ -9,8 +9,10 @@ import MoodSticker from '@/components/MoodSticker'
 import RichText from '@/components/RichText'
 import { BACKGROUNDS, DIARY_FONTS, appFontKey, bgOf, customBackgroundCss, customBackgroundPath, customBackgroundValue, fontCss } from '@/lib/moods'
 import StickerPicker, { StickerTray } from '@/components/StickerPicker'
-import { cx, sanitizeHtml, signedUrl, syncDailyMood, todayStr } from '@/lib/utils'
+import { cx, sanitizeHtml, syncDailyMood, todayStr } from '@/lib/utils'
 import { fetchTags, toggleFavourite } from '@/lib/data'
+import { getActiveVault, openDiaryEntry, sealDiaryEntry, type StoredEntry } from '@/lib/e2ee'
+import { encryptedFileUrl, uploadEncryptedFile } from '@/lib/e2ee-data'
 
 type Img = { id: string; image_path: string; url: string | null }
 type UserWallpaper = { path: string; url: string; name: string }
@@ -20,6 +22,7 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
   const router = useRouter()
   const sb = createClient()
   const [loading, setLoading] = useState(!isNew)
+  const [loadError, setLoadError] = useState('')
   const [title, setTitle] = useState(initialTitle ?? '')
   const [content, setContent] = useState('')
   const [initialHtml, setInitialHtml] = useState('')
@@ -47,6 +50,18 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
   const [exists, setExists] = useState(!isNew)
   const recorder = useRef<MediaRecorder | null>(null)
   const chunks = useRef<Blob[]>([])
+  const objectUrls = useRef(new Set<string>())
+
+  async function decryptedFileUrl(bucket: string, path: string | null | undefined) {
+    const url = await encryptedFileUrl(bucket, path, getActiveVault(user.id))
+    if (url) objectUrls.current.add(url)
+    return url
+  }
+
+  useEffect(() => () => {
+    objectUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    objectUrls.current.clear()
+  }, [])
 
   useEffect(() => {
     document.documentElement.dataset.entryEditor = 'true'
@@ -66,15 +81,17 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
       if (error) { setWallpaperError(error.message); return }
       const wallpapers = await Promise.all((data ?? []).filter((file) => file.id).map(async (file) => {
         const path = `${folder}/${file.name}`
-        const { data: signed, error: signedError } = await client.storage.from('entry-images').createSignedUrl(path, 3600)
-        if (signedError) {
-          if (active) setWallpaperError(signedError.message)
+        try {
+          const url = await decryptedFileUrl('entry-images', path)
+          if (!url) return null
+          return {
+            path,
+            url,
+            name: file.name.replace(/^[\da-f-]{36}-/i, '').replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '),
+          }
+        } catch (cause) {
+          if (active) setWallpaperError(cause instanceof Error ? cause.message : 'Could not decrypt a wallpaper.')
           return null
-        }
-        return {
-          path,
-          url: signed.signedUrl,
-          name: file.name.replace(/^[\da-f-]{36}-/i, '').replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '),
         }
       }))
       if (active) setUserWallpapers(wallpapers.filter((wallpaper): wallpaper is UserWallpaper => wallpaper !== null))
@@ -84,37 +101,47 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
 
   // Load existing entry
   useEffect(() => {
-    fetchTags().then(setAllTags)
+    fetchTags().then(setAllTags).catch((cause) => setWallpaperError(cause instanceof Error ? cause.message : 'Could not load diary tags.'))
     if (isNew) return
     ;(async () => {
-      const { data } = await sb.from('diary_entries').select('*, entry_tags(tags(id,name)), entry_images(id,image_path)').eq('id', entryId).maybeSingle()
-      if (!data) { router.replace('/diary'); return }
+      const { data: raw, error } = await sb.from('diary_entries').select('*, entry_images(id,image_path)').eq('id', entryId).maybeSingle()
+      if (error) throw new Error(error.message)
+      if (!raw) { router.replace('/diary'); return }
+      const data = await openDiaryEntry(getActiveVault(user.id), raw as unknown as StoredEntry)
       setTitle(data.title); setContent(data.content); setInitialHtml(sanitizeHtml(data.content)); setMood(data.mood); setDate(data.entry_date)
       setFont(data.font ?? appFontKey(settings?.font_family)); setBg(data.background ?? 'night'); setStickers(data.stickers ?? []); setFav(data.is_favourite); setIsDraft(data.is_draft)
-      setTags((data.entry_tags ?? []).map((t: any) => t.tags?.name).filter(Boolean)); setAudioPath(data.audio_path)
-      setImages(await Promise.all((data.entry_images ?? []).map(async (i: any) => ({ ...i, url: await signedUrl('entry-images', i.image_path) }))))
-      if (data.audio_path) setAudioUrl(await signedUrl('entry-audio', data.audio_path))
+      setTags(data.tags); setAudioPath(data.audio_path)
+      setImages(await Promise.all((data.entry_images ?? []).map(async (i) => ({ ...i, url: await decryptedFileUrl('entry-images', i.image_path) }))))
+      if (data.audio_path) setAudioUrl(await decryptedFileUrl('entry-audio', data.audio_path))
       setLoading(false)
-    })()
+    })().catch((cause) => {
+      setLoadError(cause instanceof Error ? cause.message : 'Could not decrypt this diary entry.')
+      setLoading(false)
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const save = useCallback(async (draft: boolean) => {
     setStatus('saving')
-    const payload = { id: entryId, user_id: user.id, title, content, mood, entry_date: date, is_draft: draft, font, background: bg, stickers, audio_path: audioPath }
-    const { error } = await sb.from('diary_entries').upsert(payload)
-    if (error) { setStatus('error'); return false }
-    setExists(true); setIsDraft(draft)
-    // tags: upsert names, then replace links
-    if (tags.length) await sb.from('tags').upsert(tags.map((name) => ({ user_id: user.id, name })), { onConflict: 'user_id,name' })
-    const { data: rows } = await sb.from('tags').select('id,name').in('name', tags.length ? tags : ['\u0000'])
-    await sb.from('entry_tags').delete().eq('entry_id', entryId)
-    if (rows?.length) await sb.from('entry_tags').insert(rows.map((t) => ({ entry_id: entryId, tag_id: t.id })))
-    if (mood) await syncDailyMood(user.id, date, mood)
-    setStatus('saved'); setDirty(false)
-    return true
+    try {
+      const sealed = await sealDiaryEntry(getActiveVault(user.id), {
+        id: entryId, user_id: user.id, title, content, mood, entry_date: date,
+        is_favourite: fav, is_draft: draft, font, background: bg, stickers, audio_path: audioPath, tags,
+      })
+      const { error } = await sb.from('diary_entries').upsert({ id: entryId, user_id: user.id, ...sealed })
+      if (error) throw new Error(error.message)
+      const { error: tagsError } = await sb.from('entry_tags').delete().eq('entry_id', entryId)
+      if (tagsError) throw new Error(tagsError.message)
+      await syncDailyMood(user.id, date, mood)
+      setExists(true); setIsDraft(draft); setStatus('saved'); setDirty(false)
+      return true
+    } catch (cause) {
+      setStatus('error')
+      setWallpaperError(cause instanceof Error ? cause.message : 'Could not encrypt or save this entry.')
+      return false
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entryId, user.id, title, content, mood, date, font, bg, stickers, tags, audioPath])
+  }, [entryId, user.id, title, content, mood, date, font, bg, stickers, tags, audioPath, fav])
 
   // Autosave as draft (only while the entry is still a draft, or edits to a published entry)
   useEffect(() => {
@@ -142,6 +169,20 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
   }
 
   async function ensureRow() { return exists || await save(true) }
+  async function persistAudioPath(path: string | null) {
+    const sealed = await sealDiaryEntry(getActiveVault(user.id), {
+      id: entryId, user_id: user.id, title, content, mood, entry_date: date,
+      is_favourite: fav, is_draft: isDraft, font, background: bg, stickers, audio_path: path, tags,
+    })
+    const { error } = await sb.from('diary_entries').upsert({ id: entryId, user_id: user.id, ...sealed })
+    if (error) throw new Error(error.message)
+    await syncDailyMood(user.id, date, mood)
+    setAudioPath(path)
+    setAudioUrl(path ? await decryptedFileUrl('entry-audio', path) : null)
+    setExists(true)
+    setDirty(false)
+    setStatus('saved')
+  }
   async function addCustomWallpaper(file: File | null) {
     if (!file) return
     setWallpaperError('')
@@ -150,23 +191,19 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
       return
     }
     setWallpaperBusy(true)
-    const safeName = file.name.replace(/[^\w.-]/g, '_')
-    const path = `${user.id}/wallpapers/${crypto.randomUUID()}-${safeName}`
-    const { error } = await sb.storage.from('entry-images').upload(path, file)
-    if (error) {
-      setWallpaperError(error.message)
+    const path = `${user.id}/wallpapers/${crypto.randomUUID()}`
+    try {
+      const encryptedPath = await uploadEncryptedFile('entry-images', path, file, getActiveVault(user.id))
+      const url = await decryptedFileUrl('entry-images', encryptedPath)
+      if (!url) throw new Error('Could not open the uploaded wallpaper.')
+      const wallpaper = { path: encryptedPath, url, name: file.name.replace(/\.[^.]+$/, '') }
+      setUserWallpapers((current) => [wallpaper, ...current])
+      touch(setBg)(customBackgroundValue(encryptedPath))
+    } catch (cause) {
+      setWallpaperError(cause instanceof Error ? cause.message : 'Could not encrypt this wallpaper.')
       setWallpaperBusy(false)
       return
     }
-    const { data, error: urlError } = await sb.storage.from('entry-images').createSignedUrl(path, 3600)
-    if (urlError) {
-      setWallpaperError(urlError.message)
-      setWallpaperBusy(false)
-      return
-    }
-    const wallpaper = { path, url: data.signedUrl, name: file.name.replace(/\.[^.]+$/, '') }
-    setUserWallpapers((current) => [wallpaper, ...current])
-    touch(setBg)(customBackgroundValue(path))
     setWallpaperBusy(false)
   }
   async function upload(files: FileList | null) {
@@ -178,13 +215,16 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
     }
     for (const f of selectedFiles) {
       if (!f.type.startsWith('image/') || f.size > 8 * 1024 * 1024) { alert(`${f.name}: images only, max 8 MB.`); continue }
-      const path = `${user.id}/${entryId}/${crypto.randomUUID()}-${f.name.replace(/[^\w.-]/g, '_')}`
-      const { error } = await sb.storage.from('entry-images').upload(path, f)
-      if (error) { alert(error.message); continue }
-      const { data } = await sb.from('entry_images').insert({ entry_id: entryId, user_id: user.id, image_path: path }).select().single()
-      if (data) setImages((p) => [...p, { ...data, url: null }])
-      const url = await signedUrl('entry-images', path)
-      setImages((p) => p.map((i) => (i.image_path === path ? { ...i, url } : i)))
+      try {
+        const path = `${user.id}/${entryId}/${crypto.randomUUID()}`
+        const encryptedPath = await uploadEncryptedFile('entry-images', path, f, getActiveVault(user.id))
+        const { data, error } = await sb.from('entry_images').insert({ entry_id: entryId, user_id: user.id, image_path: encryptedPath }).select().single()
+        if (error) throw new Error(error.message)
+        const url = await decryptedFileUrl('entry-images', encryptedPath)
+        setImages((current) => [...current, { ...data, url }])
+      } catch (cause) {
+        alert(cause instanceof Error ? cause.message : 'Could not encrypt or upload this photo.')
+      }
     }
   }
   async function removeImage(i: Img) {
@@ -204,23 +244,38 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
         stream.getTracks().forEach((t) => t.stop())
         setRecording(false)
         const blob = new Blob(chunks.current, { type: mr.mimeType || 'audio/webm' })
-        await ensureRow()
-        const ext = (mr.mimeType || 'audio/webm').includes('mp4') ? 'm4a' : 'webm'
-        const path = `${user.id}/${entryId}/voice-${Date.now()}.${ext}`
-        const { error } = await sb.storage.from('entry-audio').upload(path, blob, { contentType: blob.type })
-        if (error) return alert(error.message)
-        if (audioPath) await sb.storage.from('entry-audio').remove([audioPath])
-        setAudioPath(path); setDirty(true); setAudioUrl(await signedUrl('entry-audio', path))
+        if (!(await ensureRow())) return
+        const path = `${user.id}/${entryId}/${crypto.randomUUID()}`
+        try {
+          const encryptedPath = await uploadEncryptedFile('entry-audio', path, blob, getActiveVault(user.id))
+          const previousPath = audioPath
+          await persistAudioPath(encryptedPath)
+          if (previousPath) {
+            const { error } = await sb.storage.from('entry-audio').remove([previousPath])
+            if (error) setWallpaperError(`Voice note saved, but the previous encrypted copy could not be removed: ${error.message}`)
+          }
+        } catch (cause) {
+          alert(cause instanceof Error ? cause.message : 'Could not encrypt or upload the voice note.')
+        }
       }
       mr.start(); recorder.current = mr; setRecording(true)
     } catch { alert('Microphone access was denied or is unavailable.') }
   }
   async function removeAudio() {
-    if (audioPath) await sb.storage.from('entry-audio').remove([audioPath])
-    setAudioPath(null); setAudioUrl(null); setDirty(true)
+    const previousPath = audioPath
+    try {
+      await persistAudioPath(null)
+      if (previousPath) {
+        const { error } = await sb.storage.from('entry-audio').remove([previousPath])
+        if (error) setWallpaperError(`Voice note removed, but its encrypted copy could not be deleted: ${error.message}`)
+      }
+    } catch (cause) {
+      setWallpaperError(cause instanceof Error ? cause.message : 'Could not remove the voice note.')
+    }
   }
 
   if (loading) return <p className="muted">Loading entry…</p>
+  if (loadError) return <div className="space-y-3"><p role="alert" className="text-sm text-red-300">{loadError}</p><button type="button" className="btn-ghost" onClick={() => router.push('/diary')}>Return to diary</button></div>
   const b = bgOf(bg)
   const selectedWallpaperPath = customBackgroundPath(bg)
   const selectedWallpaper = userWallpapers.find((wallpaper) => wallpaper.path === selectedWallpaperPath)
@@ -242,6 +297,7 @@ export default function EntryEditor({ entryId, isNew, initialDate, initialTitle 
           <button type="button" className="btn-primary !px-3 sm:!px-4" onClick={publish}><Check size={17} /><span className="hidden sm:inline">Save entry</span><span className="sm:hidden">Save</span></button>
         </div>
       </header>
+      {wallpaperError && <p role="alert" className="rounded-lg bg-red-500/10 p-3 text-sm text-red-200">{wallpaperError}</p>}
 
       <section className="writer-sheet relative rounded-2xl border border-white/10 p-4 shadow-xl sm:rounded-3xl sm:p-6" style={{ background: selectedWallpaper ? customBackgroundCss(selectedWallpaper.url) : b.css, color: !selectedWallpaperPath && 'light' in b && b.light ? '#2b2417' : undefined }}>
         <div className="mb-7 flex items-start justify-between gap-4">

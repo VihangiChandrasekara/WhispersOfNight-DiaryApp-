@@ -4,6 +4,7 @@ import type { User } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/client'
 import type { Profile, Settings } from '@/lib/types'
 import { appFontKey } from '@/lib/moods'
+import { clearActiveVault } from '@/lib/e2ee'
 
 type Ctx = {
   user: User
@@ -50,7 +51,14 @@ export function AppProvider({ children, onReady }: { children: React.ReactNode; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  useEffect(() => { reload() }, [reload])
+  useEffect(() => {
+    const sb = createClient()
+    const { data: { subscription } } = sb.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') clearActiveVault()
+    })
+    void reload()
+    return () => subscription.unsubscribe()
+  }, [reload])
 
   if (!ready || !user) return <div className="flex min-h-screen items-center justify-center text-slate-400">Opening your diary…</div>
   return <C.Provider value={{ user, profile, settings, reload }}>{children}</C.Provider>

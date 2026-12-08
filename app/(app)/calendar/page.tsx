@@ -2,12 +2,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { addMonths, eachDayOfInterval, endOfMonth, format, getDay, parseISO, startOfMonth } from 'date-fns'
-import { Bell, CalendarPlus, ChevronLeft, ChevronRight, Gift, PenLine, Trash2 } from 'lucide-react'
+import { Bell, CalendarPlus, ChevronLeft, ChevronRight, Gift, PenLine } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
-import { MOODS } from '@/lib/moods'
 import { cx, stripHtml } from '@/lib/utils'
 import MoodSticker from '@/components/MoodSticker'
 import { useApp } from '@/components/AppContext'
+import { fetchEntries } from '@/lib/data'
+import { getActiveVault } from '@/lib/e2ee'
+import { getDecryptedMoods, getDecryptedMoments, saveEncryptedMoment } from '@/lib/e2ee-data'
 
 type Row = { id: string; title: string; content: string; mood: string | null; entry_date: string }
 type SpecialMoment = {
@@ -39,24 +41,27 @@ export default function Calendar() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    const sb = createClient()
-    const from = format(cursor, 'yyyy-MM-dd')
-    const to = format(endOfMonth(cursor), 'yyyy-MM-dd')
-    sb.from('diary_entries').select('id,title,content,mood,entry_date').gte('entry_date', from).lte('entry_date', to)
-      .then(({ data, error: queryError }) => {
-        if (queryError) { setError(queryError.message); return }
-        setRows((data ?? []) as Row[])
-      })
-    sb.from('daily_moods').select('mood,mood_date').gte('mood_date', from).lte('mood_date', to)
-      .then(({ data, error: queryError }) => {
-        if (queryError) { setError(queryError.message); return }
-        setMoods(Object.fromEntries((data ?? []).map((d) => [d.mood_date, d.mood])))
-      })
-    sb.from('special_moments').select('id,title,moment_date,repeats_yearly,reminder_days_before').eq('user_id', user.id)
-      .then(({ data, error: queryError }) => {
-        if (queryError) { setError(queryError.message); return }
-        setMoments((data ?? []) as SpecialMoment[])
-      })
+    let active = true
+    ;(async () => {
+      try {
+        const from = format(cursor, 'yyyy-MM-dd')
+        const to = format(endOfMonth(cursor), 'yyyy-MM-dd')
+        const key = getActiveVault(user.id)
+        const [entries, moodRows, momentRows] = await Promise.all([
+          fetchEntries({ from, to }),
+          getDecryptedMoods(user.id, key),
+          getDecryptedMoments(user.id, key),
+        ])
+        if (!active) return
+        setRows(entries as Row[])
+        setMoods(Object.fromEntries(moodRows.filter((item) => item.mood_date >= from && item.mood_date <= to).map((item) => [item.mood_date, item.mood])))
+        setMoments(momentRows)
+        setError('')
+      } catch (cause) {
+        if (active) setError(cause instanceof Error ? cause.message : 'Could not load encrypted calendar data.')
+      }
+    })()
+    return () => { active = false }
   }, [cursor, user.id])
 
   const days = useMemo(() => eachDayOfInterval({ start: cursor, end: endOfMonth(cursor) }), [cursor])
@@ -104,25 +109,22 @@ export default function Calendar() {
         notificationWarning = 'Moment saved, but browser notifications are blocked. Check this site’s notification permissions.'
       }
     }
-    const sb = createClient()
-    const payload = {
-      title,
-      moment_date: momentDate,
-      repeats_yearly: repeatsYearly,
-      reminder_days_before: reminderDays === '' ? null : Number(reminderDays),
-    }
-    const query = editingId
-      ? sb.from('special_moments').update(payload).eq('id', editingId).eq('user_id', user.id)
-      : sb.from('special_moments').insert({ ...payload, user_id: user.id })
-    const { data, error: saveError } = await query.select('id,title,moment_date,repeats_yearly,reminder_days_before').single()
-    if (saveError) {
-      setError(saveError.message)
+    try {
+      const saved = await saveEncryptedMoment(user.id, getActiveVault(user.id), {
+        id: editingId ?? undefined,
+        title,
+        moment_date: momentDate,
+        repeats_yearly: repeatsYearly,
+        reminder_days_before: reminderDays === '' ? null : Number(reminderDays),
+      })
+      setMoments((current) => editingId
+        ? current.map((moment) => moment.id === editingId ? saved : moment)
+        : [...current, saved])
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not encrypt this special moment.')
       setSavingMoment(false)
       return
     }
-    setMoments((current) => editingId
-      ? current.map((moment) => moment.id === editingId ? data as SpecialMoment : moment)
-      : [...current, data as SpecialMoment])
     setShowMomentForm(false)
     setError(notificationWarning)
     setSavingMoment(false)

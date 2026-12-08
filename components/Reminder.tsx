@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useApp } from '@/components/AppContext'
 import { addDays, format, parseISO } from 'date-fns'
-import { createClient } from '@/lib/supabase/client'
+import { getActiveVault } from '@/lib/e2ee'
+import { getDecryptedMoments } from '@/lib/e2ee-data'
 
 export default function Reminder() {
   const { settings, user } = useApp()
@@ -23,16 +24,13 @@ export default function Reminder() {
   }, [settings?.reminder_enabled, settings?.reminder_time])
 
   const loadMoments = useCallback(async () => {
-    const { data, error } = await createClient()
-      .from('special_moments')
-      .select('id,title,moment_date,repeats_yearly,reminder_days_before')
-      .eq('user_id', user.id)
-      .not('reminder_days_before', 'is', null)
-    if (error) {
-      console.error('Unable to load special moment reminders:', error.message)
+    try {
+      moments.current = (await getDecryptedMoments(user.id, getActiveVault(user.id)))
+        .filter((moment) => moment.reminder_days_before !== null)
+    } catch (error) {
+      console.error('Unable to load encrypted special moment reminders:', error)
       return
     }
-    moments.current = data ?? []
   }, [user.id])
 
   useEffect(() => {

@@ -8,6 +8,7 @@ import { createClient } from '@/lib/supabase/client'
 import { useApp } from '@/components/AppContext'
 import { setUnlocked } from '@/lib/lock'
 import { cx, signedUrl } from '@/lib/utils'
+import { clearActiveVault } from '@/lib/e2ee'
 
 const ITEMS = [
   { href: '/dashboard', label: 'Home', icon: Home },
@@ -73,7 +74,7 @@ export default function Nav() {
           <div className="mt-1 text-white/70">You&apos;re doing great! 💜</div>
         </div>
         {settings?.lock_enabled && settings.pin_hash && (
-          <button onClick={() => { setUnlocked(false); location.reload() }} className="btn-ghost mb-2 w-full"><Lock size={16} /> Lock now</button>
+          <button onClick={() => { setUnlocked(false); clearActiveVault(); location.reload() }} className="btn-ghost mb-2 w-full"><Lock size={16} /> Lock now</button>
         )}
         <button onClick={logout} className="btn-ghost w-full"><LogOut size={16} /> Log out</button>
       </aside>

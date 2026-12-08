@@ -10,6 +10,7 @@ import MoodSticker from '@/components/MoodSticker'
 export type EntryRow = {
   id: string; title: string; content: string; mood: string | null; entry_date: string
   is_favourite: boolean; is_draft: boolean; stickers: string[] | null
+  font?: string | null; background?: string | null; audio_path?: string | null
   entry_tags?: { tags: { id: string; name: string } | null }[]
 }
 

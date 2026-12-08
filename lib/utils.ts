@@ -1,4 +1,6 @@
 import { createClient } from '@/lib/supabase/client'
+import { getActiveVault } from '@/lib/e2ee'
+import { setEncryptedMood } from '@/lib/e2ee-data'
 
 export const stripHtml = (html: string) =>
   (html || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h\d)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim()
@@ -34,8 +36,7 @@ export function computeStreak(dates: string[]) {
 }
 
 export async function syncDailyMood(userId: string, date: string, mood: string | null) {
-  const sb = createClient()
-  if (mood) await sb.from('daily_moods').upsert({ user_id: userId, mood, mood_date: date }, { onConflict: 'user_id,mood_date' })
+  await setEncryptedMood(userId, getActiveVault(userId), date, mood)
 }
 
 export const cx = (...a: (string | false | null | undefined)[]) => a.filter(Boolean).join(' ')

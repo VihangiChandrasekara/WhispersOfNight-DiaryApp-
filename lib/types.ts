@@ -29,6 +29,12 @@ export type Settings = {
   font_family: string | null
   mood_sticker_pack: string | null
   sticker_size?: string | null
+  e2ee_enabled: boolean
+  e2ee_salt: string | null
+  e2ee_passphrase_iv: string | null
+  e2ee_passphrase_wrapped_key: string | null
+  e2ee_recovery_iv: string | null
+  e2ee_recovery_wrapped_key: string | null
 }
 export type Profile = {
   id: string

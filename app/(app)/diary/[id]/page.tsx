@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { format, parseISO } from 'date-fns'
@@ -8,10 +8,12 @@ import { createClient } from '@/lib/supabase/client'
 import { useApp } from '@/components/AppContext'
 import EntryEditor from '@/components/EntryEditor'
 import { bgOf, customBackgroundCss, customBackgroundPath, fontCss, moodOf } from '@/lib/moods'
-import { sanitizeHtml, signedUrl, cx } from '@/lib/utils'
+import { sanitizeHtml, cx } from '@/lib/utils'
 import { toggleFavourite } from '@/lib/data'
 import { StickerTray } from '@/components/StickerPicker'
 import MoodSticker from '@/components/MoodSticker'
+import { getActiveVault, openDiaryEntry, type StoredEntry } from '@/lib/e2ee'
+import { encryptedFileUrl } from '@/lib/e2ee-data'
 
 export default function EntryPage({ params }: { params: { id: string } }) {
   const { user } = useApp()
@@ -21,24 +23,41 @@ export default function EntryPage({ params }: { params: { id: string } }) {
   const [audio, setAudio] = useState<string | null>(null)
   const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const objectUrls = useRef(new Set<string>())
+
+  async function decryptedFileUrl(bucket: string, path: string | null | undefined) {
+    const url = await encryptedFileUrl(bucket, path, getActiveVault(user.id))
+    if (url) objectUrls.current.add(url)
+    return url
+  }
+
+  useEffect(() => () => {
+    objectUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    objectUrls.current.clear()
+  }, [])
 
   useEffect(() => {
     if (editing) return
     ;(async () => {
-      const { data } = await createClient().from('diary_entries').select('*, entry_tags(tags(id,name)), entry_images(id,image_path)').eq('id', params.id).maybeSingle()
-      if (!data) return router.replace('/diary')
+      const { data: raw, error } = await createClient().from('diary_entries').select('*, entry_images(id,image_path)').eq('id', params.id).maybeSingle()
+      if (error) throw new Error(error.message)
+      if (!raw) return router.replace('/diary')
+      const key = getActiveVault(user.id)
+      const data = await openDiaryEntry(key, raw as unknown as StoredEntry)
       setE(data)
       setWallpaperUrl(null)
-      setImgs((await Promise.all((data.entry_images ?? []).map((i: any) => signedUrl('entry-images', i.image_path)))).filter(Boolean) as string[])
-      setAudio(await signedUrl('entry-audio', data.audio_path))
+      setImgs((await Promise.all((data.entry_images ?? []).map((i) => decryptedFileUrl('entry-images', i.image_path)))).filter(Boolean) as string[])
+      setAudio(await decryptedFileUrl('entry-audio', data.audio_path))
       const wallpaperPath = customBackgroundPath(data.background)
-      if (wallpaperPath) setWallpaperUrl(await signedUrl('entry-images', wallpaperPath))
-    })()
+      if (wallpaperPath) setWallpaperUrl(await decryptedFileUrl('entry-images', wallpaperPath))
+      setLoadError('')
+    })().catch((cause) => setLoadError(cause instanceof Error ? cause.message : 'Could not decrypt this diary entry.'))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.id, editing])
+  }, [params.id, editing, user.id])
 
   if (editing) return <><button className="btn-ghost mb-4" onClick={() => setEditing(false)}><ArrowLeft size={16} /> Back to entry</button><EntryEditor entryId={params.id} isNew={false} /></>
-  if (!e) return <p className="muted">Loading…</p>
+  if (!e) return loadError ? <p role="alert" className="text-sm text-red-300">{loadError}</p> : <p className="muted">Loading…</p>
   const b = bgOf(e.background); const m = moodOf(e.mood)
   const wallpaperPath = customBackgroundPath(e.background)
   const light = !wallpaperPath && 'light' in b && b.light

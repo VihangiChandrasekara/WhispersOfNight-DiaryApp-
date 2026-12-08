@@ -31,6 +31,8 @@ create table if not exists public.diary_entries (
   background text default 'night',
   stickers text[] default '{}',
   audio_path text,
+  encrypted_payload text,
+  e2ee_version integer,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
@@ -72,7 +74,8 @@ create table if not exists public.daily_moods (
   mood text not null,
   mood_date date not null,
   note text,
-  unique (user_id, mood_date)
+  encrypted_payload text,
+  e2ee_version integer
 );
 
 create table if not exists public.special_moments (
@@ -82,6 +85,8 @@ create table if not exists public.special_moments (
   moment_date date not null,
   repeats_yearly boolean not null default false,
   reminder_days_before integer check (reminder_days_before in (0, 1, 7)),
+  encrypted_payload text,
+  e2ee_version integer,
   created_at timestamptz not null default now()
 );
 create index if not exists special_moments_user_date on public.special_moments(user_id, moment_date);
@@ -96,6 +101,12 @@ create table if not exists public.user_settings (
     check (auto_lock_timeout in ('immediate','1m','5m','15m')),
   mood_sticker_pack text not null default 'emoji'
     check (mood_sticker_pack in ('journal','emoji','frog','unicorn','ghost')),
+  e2ee_enabled boolean not null default false,
+  e2ee_salt text,
+  e2ee_passphrase_iv text,
+  e2ee_passphrase_wrapped_key text,
+  e2ee_recovery_iv text,
+  e2ee_recovery_wrapped_key text,
   biometric_credential_id text,
   reminder_enabled boolean default false,
   reminder_time text default '21:00',
@@ -108,6 +119,18 @@ alter table public.user_settings add column if not exists auto_lock_timeout text
   check (auto_lock_timeout in ('immediate','1m','5m','15m'));
 alter table public.user_settings add column if not exists mood_sticker_pack text not null default 'emoji'
   check (mood_sticker_pack in ('journal','emoji','frog','unicorn','ghost'));
+alter table public.user_settings add column if not exists e2ee_enabled boolean not null default false;
+alter table public.user_settings add column if not exists e2ee_salt text;
+alter table public.user_settings add column if not exists e2ee_passphrase_iv text;
+alter table public.user_settings add column if not exists e2ee_passphrase_wrapped_key text;
+alter table public.user_settings add column if not exists e2ee_recovery_iv text;
+alter table public.user_settings add column if not exists e2ee_recovery_wrapped_key text;
+alter table public.diary_entries add column if not exists encrypted_payload text;
+alter table public.diary_entries add column if not exists e2ee_version integer;
+alter table public.daily_moods add column if not exists encrypted_payload text;
+alter table public.daily_moods add column if not exists e2ee_version integer;
+alter table public.special_moments add column if not exists encrypted_payload text;
+alter table public.special_moments add column if not exists e2ee_version integer;
 
 -- Row Level Security: every user only sees their own rows
 alter table public.profiles enable row level security;

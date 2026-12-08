@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { format, startOfMonth } from 'date-fns'
 import { Flame, PenLine, Heart } from 'lucide-react'
-import { createClient } from '@/lib/supabase/client'
 import { useApp } from '@/components/AppContext'
 import EntryCard, { EntryRow } from '@/components/EntryCard'
 import { MoodDistribution } from '@/components/MoodCharts'
@@ -11,34 +10,37 @@ import { fetchEntries } from '@/lib/data'
 import { moodOf } from '@/lib/moods'
 import MoodSticker from '@/components/MoodSticker'
 import { computeStreak, todayStr } from '@/lib/utils'
+import { getActiveVault } from '@/lib/e2ee'
+import { getDecryptedMoods } from '@/lib/e2ee-data'
 
 type MoodRow = { mood: string; mood_date: string }
 
 export default function Dashboard() {
   const { user, profile } = useApp()
-  const sb = createClient()
   const [recent, setRecent] = useState<EntryRow[] | null>(null)
   const [streak, setStreak] = useState(0)
   const [month, setMonth] = useState(0)
   const [total, setTotal] = useState(0)
   const [mood, setMood] = useState<string | null>(null)
   const [monthMoods, setMonthMoods] = useState<MoodRow[]>([])
+  const [loadError, setLoadError] = useState('')
 
   useEffect(() => {
-    fetchEntries({ limit: 3 }).then(setRecent)
     ;(async () => {
-      const { data } = await sb.from('diary_entries').select('entry_date').eq('is_draft', false)
-      const dates = (data ?? []).map((d) => d.entry_date as string)
+      const entries = await fetchEntries()
+      setRecent(entries.slice(0, 3))
+      const dates = entries.filter((entry) => !entry.is_draft).map((entry) => entry.entry_date)
       setStreak(computeStreak(dates)); setTotal(dates.length)
       const ms = format(startOfMonth(new Date()), 'yyyy-MM-dd')
       setMonth(dates.filter((d) => d >= ms).length)
-      const { data: moods } = await sb.from('daily_moods').select('mood,mood_date').gte('mood_date', ms).lte('mood_date', todayStr())
-      const moodRows = (moods ?? []) as MoodRow[]
+      const moodRows = (await getDecryptedMoods(user.id, getActiveVault(user.id)))
+        .filter((d) => d.mood_date >= ms && d.mood_date <= todayStr())
       setMonthMoods(moodRows)
       setMood(moodRows.find((d) => d.mood_date === todayStr())?.mood ?? null)
-    })()
+      setLoadError('')
+    })().catch((cause) => setLoadError(cause instanceof Error ? cause.message : 'Could not decrypt dashboard data.'))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [user.id])
 
   const hour = new Date().getHours()
   const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
@@ -53,6 +55,7 @@ export default function Dashboard() {
           <Link href="/diary/new" className="btn-primary mt-5"><PenLine size={16} /> Write today&apos;s entry</Link>
         </div>
       </section>
+      {loadError && <p role="alert" className="rounded-lg bg-red-500/10 p-3 text-sm text-red-200">{loadError}</p>}
       <div className="grid gap-3 sm:grid-cols-3">
         <Link href="/stats" aria-label={`${streak} ${streak === 1 ? 'day' : 'days'} writing streak. View statistics.`} className="card flex items-center gap-3 transition hover:border-lav-400/50">
           <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-orange-400/10"><Flame className="text-orange-400" /></span>

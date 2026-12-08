@@ -1,11 +1,12 @@
 import { createClient } from '@/lib/supabase/client'
 import { sanitizeHtml, stripHtml } from '@/lib/utils'
 import { moodOf } from '@/lib/moods'
+import { fetchEntries } from '@/lib/data'
+import { getActiveVault, sealDiaryEntry, type DiaryEntryPrivate } from '@/lib/e2ee'
+import { getDecryptedMoods, getDecryptedMoments, saveEncryptedMoment, setEncryptedMood } from '@/lib/e2ee-data'
 
 export async function loadAll() {
-  const sb = createClient()
-  const { data } = await sb.from('diary_entries').select('*, entry_tags(tags(name))').order('entry_date', { ascending: true })
-  return (data ?? []) as any[]
+  return (await fetchEntries()).sort((a, b) => a.entry_date.localeCompare(b.entry_date))
 }
 
 function download(name: string, blob: Blob) {
@@ -43,11 +44,21 @@ export async function exportPdf() {
 
 export async function backupJson() {
   const sb = createClient()
-  const [entries, moods, settings] = await Promise.all([loadAll(), sb.from('daily_moods').select('mood,mood_date,note'), sb.from('profiles').select('username').maybeSingle()])
+  const { data: userResult, error: userError } = await sb.auth.getUser()
+  if (userError || !userResult.user) throw new Error(`Could not identify the signed-in user: ${userError?.message ?? 'No user found.'}`)
+  const key = getActiveVault(userResult.user.id)
+  const [entries, moods, moments, settings] = await Promise.all([
+    loadAll(),
+    getDecryptedMoods(userResult.user.id, key),
+    getDecryptedMoments(userResult.user.id, key),
+    sb.from('profiles').select('username').maybeSingle(),
+  ])
+  if (settings.error) throw new Error(`Could not load profile for backup: ${settings.error.message}`)
   const payload = {
     app: 'WhispersOfNight', version: 1, exportedAt: new Date().toISOString(), username: settings.data?.username,
-    entries: entries.map((e) => ({ id: e.id, title: e.title, content: e.content, mood: e.mood, entry_date: e.entry_date, is_draft: e.is_draft, is_favourite: e.is_favourite, font: e.font, background: e.background, stickers: e.stickers, tags: (e.entry_tags ?? []).map((t: any) => t.tags?.name).filter(Boolean) })),
-    daily_moods: moods.data ?? [],
+    entries: entries.map((e) => ({ id: e.id, title: e.title, content: e.content, mood: e.mood, entry_date: e.entry_date, is_draft: e.is_draft, is_favourite: e.is_favourite, font: e.font, background: e.background, stickers: e.stickers, tags: (e.entry_tags ?? []).map((t) => t.tags?.name).filter(Boolean) })),
+    daily_moods: moods,
+    special_moments: moments,
     note: 'Photos and voice notes are not included in this backup file.',
   }
   download(`whispers-of-night-backup-${stamp()}.json`, new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }))
@@ -55,24 +66,40 @@ export async function backupJson() {
 
 export async function restoreJson(file: File, userId: string) {
   const sb = createClient()
+  const key = getActiveVault(userId)
   const data = JSON.parse(await file.text())
   if (data?.app !== 'WhispersOfNight' || !Array.isArray(data.entries)) throw new Error('This is not a Whispers of Night backup file.')
   let n = 0
   for (const e of data.entries) {
     const id = crypto.randomUUID()
-    const { error } = await sb.from('diary_entries').insert({
-      id, user_id: userId, title: String(e.title ?? '').slice(0, 300), content: sanitizeHtml(String(e.content ?? '')), mood: e.mood ?? null,
-      entry_date: e.entry_date, is_draft: !!e.is_draft, is_favourite: !!e.is_favourite, font: e.font ?? 'lora', background: e.background ?? 'night', stickers: e.stickers ?? [],
-    })
-    if (error) continue
-    n++
-    const tags: string[] = (e.tags ?? []).map((t: any) => String(t).slice(0, 40))
-    if (tags.length) {
-      await sb.from('tags').upsert(tags.map((name) => ({ user_id: userId, name })), { onConflict: 'user_id,name' })
-      const { data: rows } = await sb.from('tags').select('id').in('name', tags)
-      if (rows?.length) await sb.from('entry_tags').insert(rows.map((t) => ({ entry_id: id, tag_id: t.id })))
+    const privateEntry: DiaryEntryPrivate = {
+      title: String(e.title ?? '').slice(0, 300),
+      content: sanitizeHtml(String(e.content ?? '')),
+      mood: e.mood ?? null,
+      entry_date: String(e.entry_date),
+      is_draft: !!e.is_draft,
+      is_favourite: !!e.is_favourite,
+      font: e.font ?? 'lora',
+      background: e.background ?? 'night',
+      stickers: e.stickers ?? [],
+      audio_path: null,
+      tags: (e.tags ?? []).map((tag: unknown) => String(tag).slice(0, 40)),
     }
+    const sealed = await sealDiaryEntry(key, { ...privateEntry, id, user_id: userId })
+    const { error } = await sb.from('diary_entries').insert({ id, user_id: userId, ...sealed })
+    if (error) throw new Error(`Could not restore an encrypted diary entry: ${error.message}`)
+    n++
   }
-  if (data.daily_moods?.length) await sb.from('daily_moods').upsert(data.daily_moods.map((d: any) => ({ user_id: userId, mood: d.mood, mood_date: d.mood_date, note: d.note ?? null })), { onConflict: 'user_id,mood_date' })
+  for (const mood of data.daily_moods ?? []) {
+    await setEncryptedMood(userId, key, String(mood.mood_date), String(mood.mood))
+  }
+  for (const moment of data.special_moments ?? []) {
+    await saveEncryptedMoment(userId, key, {
+      title: String(moment.title),
+      moment_date: String(moment.moment_date),
+      repeats_yearly: !!moment.repeats_yearly,
+      reminder_days_before: moment.reminder_days_before === null ? null : Number(moment.reminder_days_before),
+    })
+  }
   return n
 }

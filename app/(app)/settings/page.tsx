@@ -188,7 +188,7 @@ export default function SettingsPage() {
               <button type="button" className="btn-ghost" onClick={backupJson}><Download size={16} /> Download backup (JSON)</button>
               <label className="btn-ghost cursor-pointer"><Upload size={16} /> {busy ? 'Restoring…' : 'Restore backup'}<input type="file" accept="application/json,.json" hidden disabled={busy} onChange={(e) => { void restore(e.currentTarget.files?.[0]); e.currentTarget.value = '' }} /></label>
             </div>
-            <p className="muted text-xs">Backups contain text, moods, tags and styling. Photos and voice notes are not included.</p>
+            <p className="muted text-xs">Backups contain decrypted text, moods, special moments, tags and styling in a local, unencrypted file. Store it somewhere private. Photos and voice notes are not included.</p>
           </div>
         </ProfileSettingRow>
       </section>
