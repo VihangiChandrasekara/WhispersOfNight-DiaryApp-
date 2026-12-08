@@ -33,12 +33,17 @@ export type EncryptedEnvelope = {
 
 export type NewVault = {
   key: CryptoKey
-  salt: string
-  passphraseIv: string
-  passphraseWrappedKey: string
+  rawVaultKey: Uint8Array
+  prfSalt: string
   recoveryIv: string
   recoveryWrappedKey: string
   recoveryKey: string
+}
+
+export type VaultDeviceKey = {
+  credential_id: string
+  iv: string
+  wrapped_key: string
 }
 
 function toBase64(bytes: Uint8Array) {
@@ -80,39 +85,43 @@ async function passphraseKey(passphrase: string, salt: Uint8Array) {
   )
 }
 
-async function importVaultKey(raw: Uint8Array) {
-  return crypto.subtle.importKey('raw', toArrayBuffer(raw), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+async function importVaultKey(raw: Uint8Array, extractable = false) {
+  return crypto.subtle.importKey('raw', toArrayBuffer(raw), { name: 'AES-GCM' }, extractable, ['encrypt', 'decrypt'])
 }
 
 function additionalData(value: string) {
   return toArrayBuffer(encoder.encode(value))
 }
 
-export async function createVault(passphrase: string): Promise<NewVault> {
-  if (passphrase.length < 12) throw new Error('Use an encryption passphrase with at least 12 characters.')
+export function createPrfSalt() {
+  return toBase64(crypto.getRandomValues(new Uint8Array(32)))
+}
+
+export async function createVault(): Promise<NewVault> {
   const rawVaultKey = crypto.getRandomValues(new Uint8Array(VAULT_KEY_BYTES))
-  const salt = crypto.getRandomValues(new Uint8Array(16))
-  const passphraseIv = crypto.getRandomValues(new Uint8Array(12))
+  const prfSalt = createPrfSalt()
   const recoveryRaw = crypto.getRandomValues(new Uint8Array(VAULT_KEY_BYTES))
   const recoveryIv = crypto.getRandomValues(new Uint8Array(12))
   const recoveryKey = toBase64Url(recoveryRaw)
-  const derivedKey = await passphraseKey(passphrase, salt)
   const recoveryWrappingKey = await importVaultKey(recoveryRaw)
-  const [passphraseWrapped, recoveryWrapped, key] = await Promise.all([
-    crypto.subtle.encrypt({ name: 'AES-GCM', iv: toArrayBuffer(passphraseIv), additionalData: additionalData('whispers-vault-key-v1') }, derivedKey, toArrayBuffer(rawVaultKey)),
-    crypto.subtle.encrypt({ name: 'AES-GCM', iv: toArrayBuffer(recoveryIv), additionalData: additionalData('whispers-vault-key-v1') }, recoveryWrappingKey, toArrayBuffer(rawVaultKey)),
-    importVaultKey(rawVaultKey),
-  ])
-  rawVaultKey.fill(0)
-  recoveryRaw.fill(0)
-  return {
-    key,
-    salt: toBase64(salt),
-    passphraseIv: toBase64(passphraseIv),
-    passphraseWrappedKey: toBase64(new Uint8Array(passphraseWrapped)),
-    recoveryIv: toBase64(recoveryIv),
-    recoveryWrappedKey: toBase64(new Uint8Array(recoveryWrapped)),
-    recoveryKey,
+  try {
+    const [recoveryWrapped, key] = await Promise.all([
+      crypto.subtle.encrypt({ name: 'AES-GCM', iv: toArrayBuffer(recoveryIv), additionalData: additionalData('whispers-vault-key-v1') }, recoveryWrappingKey, toArrayBuffer(rawVaultKey)),
+      importVaultKey(rawVaultKey),
+    ])
+    return {
+      key,
+      rawVaultKey,
+      prfSalt,
+      recoveryIv: toBase64(recoveryIv),
+      recoveryWrappedKey: toBase64(new Uint8Array(recoveryWrapped)),
+      recoveryKey,
+    }
+  } catch (cause) {
+    rawVaultKey.fill(0)
+    throw cause
+  } finally {
+    recoveryRaw.fill(0)
   }
 }
 
@@ -133,9 +142,10 @@ export async function unlockVault(passphrase: string, envelope: VaultKeyEnvelope
   )
   const rawBytes = new Uint8Array(raw)
   try {
-    return await importVaultKey(rawBytes)
-  } finally {
+    return { key: await importVaultKey(rawBytes), rawVaultKey: rawBytes }
+  } catch (cause) {
     rawBytes.fill(0)
+    throw cause
   }
 }
 
@@ -145,6 +155,126 @@ export async function recoverVault(recoveryKey: string, envelope: VaultKeyEnvelo
     { name: 'AES-GCM', iv: toArrayBuffer(fromBase64(envelope.recovery_iv)), additionalData: additionalData('whispers-vault-key-v1') },
     key,
     toArrayBuffer(fromBase64(envelope.recovery_wrapped_key)),
+  )
+  const rawBytes = new Uint8Array(raw)
+  try {
+    return { key: await importVaultKey(rawBytes), rawVaultKey: rawBytes }
+  } catch (cause) {
+    rawBytes.fill(0)
+    throw cause
+  }
+}
+
+function requireWebAuthn() {
+  if (typeof window === 'undefined' || !window.isSecureContext || !navigator.credentials || typeof PublicKeyCredential === 'undefined') {
+    throw new Error('Passkeys require a supported browser on HTTPS or localhost. Use your recovery key on a supported device.')
+  }
+}
+
+function copyBufferSource(value: BufferSource) {
+  if (value instanceof ArrayBuffer) return new Uint8Array(value.slice(0))
+  return new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength))
+}
+
+async function getPrfOutput(credentialId: BufferSource, prfSalt: string) {
+  const salt = fromBase64(prfSalt)
+  const credential = await navigator.credentials.get({
+    publicKey: {
+      challenge: toArrayBuffer(crypto.getRandomValues(new Uint8Array(32))),
+      allowCredentials: [{ type: 'public-key', id: credentialId }],
+      userVerification: 'required',
+      timeout: 60_000,
+      extensions: { prf: { eval: { first: toArrayBuffer(salt) } } },
+    },
+  })
+  if (!(credential instanceof PublicKeyCredential)) {
+    throw new Error('Passkey authentication was cancelled or not completed.')
+  }
+  const output = credential.getClientExtensionResults().prf?.results?.first
+  if (!output) throw new Error('This passkey or browser does not support secure PRF unlock. Use your recovery key to add a supported passkey.')
+  return copyBufferSource(output)
+}
+
+async function wrappingKeyFromPrfOutput(output: Uint8Array) {
+  try {
+    return await crypto.subtle.importKey('raw', toArrayBuffer(output), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+  } finally {
+    output.fill(0)
+  }
+}
+
+export async function wrapVaultWithPasskey(
+  rawVaultKey: Uint8Array,
+  prfSalt: string,
+  userId: string,
+  username: string,
+): Promise<VaultDeviceKey> {
+  requireWebAuthn()
+  const salt = fromBase64(prfSalt)
+  const userHandle = crypto.getRandomValues(new Uint8Array(32))
+  const credential = await navigator.credentials.create({
+    publicKey: {
+      challenge: toArrayBuffer(crypto.getRandomValues(new Uint8Array(32))),
+      rp: { id: window.location.hostname, name: 'Whispers of Night' },
+      user: {
+        id: toArrayBuffer(userHandle),
+        name: username || userId,
+        displayName: username || 'Whispers of Night user',
+      },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      timeout: 60_000,
+      attestation: 'none',
+      extensions: { prf: { eval: { first: toArrayBuffer(salt) } } },
+    },
+  })
+  if (!(credential instanceof PublicKeyCredential)) {
+    throw new Error('Passkey creation was cancelled or not completed.')
+  }
+
+  const output = await getPrfOutput(credential.rawId, prfSalt)
+  const wrappingKey = await wrappingKeyFromPrfOutput(output)
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const wrapped = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: additionalData('whispers-vault-key-v1') },
+    wrappingKey,
+    toArrayBuffer(rawVaultKey),
+  )
+  return {
+    credential_id: toBase64Url(new Uint8Array(credential.rawId)),
+    iv: toBase64(iv),
+    wrapped_key: toBase64(new Uint8Array(wrapped)),
+  }
+}
+
+export async function unlockVaultWithPasskey(prfSalt: string, deviceKeys: VaultDeviceKey[]) {
+  requireWebAuthn()
+  if (deviceKeys.length === 0) throw new Error('No passkey is registered for this diary. Use your recovery key to add one.')
+  const credential = await navigator.credentials.get({
+    publicKey: {
+      challenge: toArrayBuffer(crypto.getRandomValues(new Uint8Array(32))),
+      allowCredentials: deviceKeys.map(({ credential_id }) => ({
+        type: 'public-key' as const,
+        id: toArrayBuffer(fromBase64Url(credential_id)),
+      })),
+      userVerification: 'required',
+      timeout: 60_000,
+      extensions: { prf: { eval: { first: toArrayBuffer(fromBase64(prfSalt)) } } },
+    },
+  })
+  if (!(credential instanceof PublicKeyCredential)) {
+    throw new Error('Passkey authentication was cancelled or not completed.')
+  }
+  const credentialId = toBase64Url(new Uint8Array(credential.rawId))
+  const deviceKey = deviceKeys.find((record) => record.credential_id === credentialId)
+  if (!deviceKey) throw new Error('The selected passkey is not registered for this diary.')
+  const output = credential.getClientExtensionResults().prf?.results?.first
+  if (!output) throw new Error('This passkey or browser does not support secure PRF unlock. Use your recovery key to add a supported passkey.')
+  const wrappingKey = await wrappingKeyFromPrfOutput(copyBufferSource(output))
+  const raw = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(fromBase64(deviceKey.iv)), additionalData: additionalData('whispers-vault-key-v1') },
+    wrappingKey,
+    toArrayBuffer(fromBase64(deviceKey.wrapped_key)),
   )
   const rawBytes = new Uint8Array(raw)
   try {

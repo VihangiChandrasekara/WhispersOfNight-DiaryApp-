@@ -103,6 +103,7 @@ create table if not exists public.user_settings (
     check (mood_sticker_pack in ('journal','emoji','frog','unicorn','ghost')),
   e2ee_enabled boolean not null default false,
   e2ee_salt text,
+  e2ee_prf_salt text,
   e2ee_passphrase_iv text,
   e2ee_passphrase_wrapped_key text,
   e2ee_recovery_iv text,
@@ -121,10 +122,19 @@ alter table public.user_settings add column if not exists mood_sticker_pack text
   check (mood_sticker_pack in ('journal','emoji','frog','unicorn','ghost'));
 alter table public.user_settings add column if not exists e2ee_enabled boolean not null default false;
 alter table public.user_settings add column if not exists e2ee_salt text;
+alter table public.user_settings add column if not exists e2ee_prf_salt text;
 alter table public.user_settings add column if not exists e2ee_passphrase_iv text;
 alter table public.user_settings add column if not exists e2ee_passphrase_wrapped_key text;
 alter table public.user_settings add column if not exists e2ee_recovery_iv text;
 alter table public.user_settings add column if not exists e2ee_recovery_wrapped_key text;
+create table if not exists public.e2ee_device_keys (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  credential_id text not null,
+  iv text not null,
+  wrapped_key text not null,
+  created_at timestamptz not null default now(),
+  primary key (user_id, credential_id)
+);
 alter table public.diary_entries add column if not exists encrypted_payload text;
 alter table public.diary_entries add column if not exists e2ee_version integer;
 alter table public.daily_moods add column if not exists encrypted_payload text;
@@ -142,6 +152,7 @@ alter table public.favourites enable row level security;
 alter table public.daily_moods enable row level security;
 alter table public.special_moments enable row level security;
 alter table public.user_settings enable row level security;
+alter table public.e2ee_device_keys enable row level security;
 
 create policy "own profile" on public.profiles for all using (auth.uid() = id) with check (auth.uid() = id);
 create policy "own entries" on public.diary_entries for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
@@ -152,6 +163,7 @@ create policy "own moods" on public.daily_moods for all using (auth.uid() = user
 drop policy if exists "own special moments" on public.special_moments;
 create policy "own special moments" on public.special_moments for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "own settings" on public.user_settings for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "own e2ee device keys" on public.e2ee_device_keys for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "own entry_tags" on public.entry_tags for all
   using (exists (select 1 from public.diary_entries e where e.id = entry_id and e.user_id = auth.uid()))
   with check (

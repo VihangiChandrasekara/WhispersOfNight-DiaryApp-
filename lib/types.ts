@@ -31,6 +31,7 @@ export type Settings = {
   sticker_size?: string | null
   e2ee_enabled: boolean
   e2ee_salt: string | null
+  e2ee_prf_salt: string | null
   e2ee_passphrase_iv: string | null
   e2ee_passphrase_wrapped_key: string | null
   e2ee_recovery_iv: string | null

@@ -1,23 +1,26 @@
 'use client'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { KeyRound, ShieldCheck } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { useApp } from '@/components/AppContext'
 import {
   clearActiveVault,
+  createPrfSalt,
   createVault,
   getActiveVault,
   isVaultUnlocked,
   recoverVault,
-  rewrapVaultPassphrase,
   setActiveVault,
   unlockVault,
+  unlockVaultWithPasskey,
+  wrapVaultWithPasskey,
   type NewVault,
+  type VaultDeviceKey,
   type VaultKeyEnvelope,
 } from '@/lib/e2ee'
 import { migrateExistingData } from '@/lib/e2ee-data'
 
-type Mode = 'checking' | 'setup' | 'recovery-key' | 'unlock' | 'recover' | 'migrating' | 'open'
+type Mode = 'checking' | 'setup' | 'recovery-key' | 'unlock' | 'legacy-unlock' | 'recover' | 'migrating' | 'open'
 
 function envelopeFrom(settings: Record<string, unknown>): VaultKeyEnvelope {
   return {
@@ -63,11 +66,11 @@ export default function EncryptionGate({ children }: { children: React.ReactNode
   const { user, settings, reload } = useApp()
   const [mode, setMode] = useState<Mode>('checking')
   const [passphrase, setPassphrase] = useState('')
-  const [confirmPassphrase, setConfirmPassphrase] = useState('')
   const [recoveryInput, setRecoveryInput] = useState('')
-  const [pendingVault, setPendingVault] = useState<NewVault | null>(null)
+  const pendingVault = useRef<NewVault | null>(null)
   const [recoveryKey, setRecoveryKey] = useState('')
   const [savedRecovery, setSavedRecovery] = useState(false)
+  const [deviceKeys, setDeviceKeys] = useState<VaultDeviceKey[]>([])
   const [busy, setBusy] = useState(false)
   const [unlockedKey, setUnlockedKey] = useState<CryptoKey | null>(null)
   const [progress, setProgress] = useState('')
@@ -76,21 +79,45 @@ export default function EncryptionGate({ children }: { children: React.ReactNode
   const settingsRecord = settings as (typeof settings & Record<string, unknown>) | null
   const supportsE2eeSchema = !!settingsRecord && 'e2ee_enabled' in settingsRecord
   const envelope = useMemo(() => envelopeFrom(settingsRecord ?? {}), [settingsRecord])
+  const hasLegacyPassphrase = !!settingsRecord?.e2ee_salt && !!settingsRecord?.e2ee_passphrase_wrapped_key
+
+  useEffect(() => () => { pendingVault.current?.rawVaultKey.fill(0) }, [])
 
   useEffect(() => {
     if (!settingsRecord) return
-    if (!supportsE2eeSchema || !settingsRecord.e2ee_enabled) {
-      setMode('setup')
-      return
+    let cancelled = false
+    async function prepareVault() {
+      setError('')
+      if (!supportsE2eeSchema || !settingsRecord?.e2ee_enabled) {
+        setMode('setup')
+        return
+      }
+      if (isVaultUnlocked(user.id)) {
+        setUnlockedKey(getActiveVault(user.id))
+        setMode('migrating')
+        return
+      }
+      clearActiveVault()
+      setMode('checking')
+      const { data, error: loadError } = await createClient()
+        .from('e2ee_device_keys')
+        .select('credential_id,iv,wrapped_key')
+        .eq('user_id', user.id)
+      if (cancelled) return
+      if (loadError) {
+        setDeviceKeys([])
+        setError(`Could not load passkey setup. Apply the current E2EE SQL migration before continuing. ${loadError.message}`)
+        setMode(hasLegacyPassphrase ? 'legacy-unlock' : 'recover')
+        return
+      }
+      const records = (data ?? []) as VaultDeviceKey[]
+      setDeviceKeys(records)
+      if (records.length > 0) setMode('unlock')
+      else setMode(hasLegacyPassphrase ? 'legacy-unlock' : 'recover')
     }
-    if (isVaultUnlocked(user.id)) {
-      setUnlockedKey(getActiveVault(user.id))
-      setMode('migrating')
-      return
-    }
-    clearActiveVault()
-    setMode('unlock')
-  }, [settingsRecord, supportsE2eeSchema, user.id])
+    void prepareVault()
+    return () => { cancelled = true }
+  }, [hasLegacyPassphrase, settingsRecord, supportsE2eeSchema, user.id])
 
   async function migrateAndOpen(key: CryptoKey) {
     setMode('migrating')
@@ -103,23 +130,23 @@ export default function EncryptionGate({ children }: { children: React.ReactNode
     }
   }
 
+  async function saveDeviceKey(rawVaultKey: Uint8Array, prfSalt: string) {
+    const deviceKey = await wrapVaultWithPasskey(rawVaultKey, prfSalt, user.id, user.email ?? '')
+    const { error: saveError } = await createClient().from('e2ee_device_keys').insert({
+      user_id: user.id,
+      ...deviceKey,
+    })
+    if (saveError) throw new Error(`Could not save this passkey. Apply the current E2EE SQL migration and try again. ${saveError.message}`)
+    setDeviceKeys((current) => [...current, deviceKey])
+  }
+
   async function createVaultForSetup() {
     setError('')
-    if (passphrase.length < 12) {
-      setError('Use a separate encryption passphrase with at least 12 characters.')
-      return
-    }
-    if (passphrase !== confirmPassphrase) {
-      setError('The passphrases do not match.')
-      return
-    }
     setBusy(true)
     try {
-      const vault = await createVault(passphrase)
-      setPendingVault(vault)
+      const vault = await createVault()
+      pendingVault.current = vault
       setRecoveryKey(vault.recoveryKey)
-      setPassphrase('')
-      setConfirmPassphrase('')
       setMode('recovery-key')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not create encryption keys.')
@@ -129,74 +156,100 @@ export default function EncryptionGate({ children }: { children: React.ReactNode
   }
 
   async function confirmRecoverySaved() {
-    if (!pendingVault || !savedRecovery) return
-    setBusy(true)
-    setError('')
-    const { error: saveError } = await createClient().from('user_settings').update({
-      e2ee_enabled: true,
-      e2ee_salt: pendingVault.salt,
-      e2ee_passphrase_iv: pendingVault.passphraseIv,
-      e2ee_passphrase_wrapped_key: pendingVault.passphraseWrappedKey,
-      e2ee_recovery_iv: pendingVault.recoveryIv,
-      e2ee_recovery_wrapped_key: pendingVault.recoveryWrappedKey,
-    }).eq('user_id', user.id)
-    if (saveError) {
-      setError(`Could not save encryption setup. No entries were changed. ${saveError.message}`)
-      setBusy(false)
-      return
-    }
-    setActiveVault(user.id, pendingVault.key)
-    setUnlockedKey(pendingVault.key)
-    setPendingVault(null)
-    setRecoveryKey('')
-    await reload()
-    setBusy(false)
-    await migrateAndOpen(pendingVault.key)
-  }
-
-  async function unlock(passphraseValue: string) {
+    const vault = pendingVault.current
+    if (!vault || !savedRecovery) return
     setBusy(true)
     setError('')
     try {
-      const key = await unlockVault(passphraseValue, envelope)
-      setActiveVault(user.id, key)
-      setUnlockedKey(key)
-      setPassphrase('')
-      setRecoveryInput('')
-      await migrateAndOpen(key)
-    } catch {
-      setError('Could not unlock the diary. Check the passphrase or use the recovery key.')
+      const deviceKey = await wrapVaultWithPasskey(vault.rawVaultKey, vault.prfSalt, user.id, user.email ?? '')
+      const { error: settingsError } = await createClient().from('user_settings').update({
+        e2ee_enabled: true,
+        e2ee_prf_salt: vault.prfSalt,
+        e2ee_recovery_iv: vault.recoveryIv,
+        e2ee_recovery_wrapped_key: vault.recoveryWrappedKey,
+      }).eq('user_id', user.id)
+      if (settingsError) throw new Error(`Could not save encryption setup. Apply the current E2EE SQL migration. ${settingsError.message}`)
+      const { error: keyError } = await createClient().from('e2ee_device_keys').insert({
+        user_id: user.id,
+        ...deviceKey,
+      })
+      if (keyError) throw new Error(`Could not save this passkey. Your recovery key is saved; retry setup or use recovery. ${keyError.message}`)
+      setDeviceKeys([deviceKey])
+      setActiveVault(user.id, vault.key)
+      setUnlockedKey(vault.key)
+      vault.rawVaultKey.fill(0)
+      pendingVault.current = null
+      setRecoveryKey('')
+      await reload()
+      await migrateAndOpen(vault.key)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not finish encryption setup.')
     } finally {
       setBusy(false)
     }
   }
 
-  async function recover() {
-    if (passphrase.length < 12 || passphrase !== confirmPassphrase) {
-      setError(passphrase.length < 12 ? 'Use a new passphrase with at least 12 characters.' : 'The passphrases do not match.')
-      return
-    }
+  async function unlockWithPasskey() {
     setBusy(true)
     setError('')
     try {
-      const next = await rewrapVaultPassphrase(recoveryInput, passphrase, envelope)
-      const restored = await recoverVault(recoveryInput, envelope)
-      const { error: saveError } = await createClient().from('user_settings').update({
-        e2ee_salt: next.salt,
-        e2ee_passphrase_iv: next.passphraseIv,
-        e2ee_passphrase_wrapped_key: next.passphraseWrappedKey,
-      }).eq('user_id', user.id)
-      if (saveError) throw new Error(saveError.message)
-      setActiveVault(user.id, restored)
-      setUnlockedKey(restored)
-      await reload()
+      const key = await unlockVaultWithPasskey(String(settingsRecord?.e2ee_prf_salt ?? ''), deviceKeys)
+      setActiveVault(user.id, key)
+      setUnlockedKey(key)
+      await migrateAndOpen(key)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not unlock the diary. Use your recovery key or try another passkey.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function unlockLegacyVault() {
+    setBusy(true)
+    setError('')
+    let rawVaultKey: Uint8Array | null = null
+    try {
+      const unlocked = await unlockVault(passphrase, envelope)
+      rawVaultKey = unlocked.rawVaultKey
+      const prfSalt = String(settingsRecord?.e2ee_prf_salt || createPrfSalt())
+      if (!settingsRecord?.e2ee_prf_salt) {
+        const { error: saltError } = await createClient().from('user_settings').update({ e2ee_prf_salt: prfSalt }).eq('user_id', user.id)
+        if (saltError) throw new Error(`Could not save passkey setup. Apply the current E2EE SQL migration. ${saltError.message}`)
+      }
+      await saveDeviceKey(rawVaultKey, prfSalt)
+      setActiveVault(user.id, unlocked.key)
+      setUnlockedKey(unlocked.key)
       setPassphrase('')
-      setConfirmPassphrase('')
+      await migrateAndOpen(unlocked.key)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not unlock this older encrypted diary.')
+    } finally {
+      rawVaultKey?.fill(0)
+      setBusy(false)
+    }
+  }
+
+  async function recoverOnThisDevice() {
+    setBusy(true)
+    setError('')
+    let rawVaultKey: Uint8Array | null = null
+    try {
+      const unlocked = await recoverVault(recoveryInput, envelope)
+      rawVaultKey = unlocked.rawVaultKey
+      const prfSalt = String(settingsRecord?.e2ee_prf_salt || createPrfSalt())
+      if (!settingsRecord?.e2ee_prf_salt) {
+        const { error: saltError } = await createClient().from('user_settings').update({ e2ee_prf_salt: prfSalt }).eq('user_id', user.id)
+        if (saltError) throw new Error(`Could not save passkey setup. Apply the current E2EE SQL migration. ${saltError.message}`)
+      }
+      await saveDeviceKey(rawVaultKey, prfSalt)
+      setActiveVault(user.id, unlocked.key)
+      setUnlockedKey(unlocked.key)
       setRecoveryInput('')
-      await migrateAndOpen(restored)
+      await migrateAndOpen(unlocked.key)
     } catch (cause) {
       setError(cause instanceof Error ? `Recovery failed: ${cause.message}` : 'Recovery failed. Verify the recovery key and try again.')
     } finally {
+      rawVaultKey?.fill(0)
       setBusy(false)
     }
   }
@@ -210,9 +263,11 @@ export default function EncryptionGate({ children }: { children: React.ReactNode
       ? 'Save your recovery key'
       : mode === 'unlock'
         ? 'Unlock your encrypted diary'
-        : mode === 'recover'
-          ? 'Recover your encryption passphrase'
-          : 'Encrypting your diary'
+        : mode === 'legacy-unlock'
+          ? 'Upgrade diary unlock'
+          : mode === 'recover'
+            ? 'Add this device'
+            : 'Encrypting your diary'
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#0e0924] p-4">
@@ -222,53 +277,56 @@ export default function EncryptionGate({ children }: { children: React.ReactNode
         </div>
         <h1 className="text-center text-lg font-semibold text-white">{heading}</h1>
         {mode === 'setup' && !supportsE2eeSchema && (
-          <p role="alert" className="text-sm text-amber-200">Encryption database setup is missing. Do not continue; apply the E2EE SQL migration only after deploying this client implementation.</p>
+          <p role="alert" className="text-sm text-amber-200">Encryption database setup is missing. Do not continue; apply the E2EE SQL migration first.</p>
         )}
         {mode === 'setup' && supportsE2eeSchema && (
           <>
-            <p className="muted text-center text-sm">Choose a separate passphrase. Your diary entries, moods, special moments, photos, and voice notes will be encrypted in this browser before upload.</p>
-            <p className="muted text-center text-xs">Profile details, account email, profile photo, and app preferences are stored separately and are not end-to-end encrypted.</p>
-            <p className="muted text-center text-xs">Older Supabase backups may retain plaintext until they expire. Downloaded app backups are also unencrypted and must be kept private.</p>
-            <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void createVaultForSetup() }}>
-              <input className="input" type="password" autoComplete="new-password" minLength={12} required placeholder="Encryption passphrase (12+ characters)" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} />
-              <input className="input" type="password" autoComplete="new-password" minLength={12} required placeholder="Confirm encryption passphrase" value={confirmPassphrase} onChange={(event) => setConfirmPassphrase(event.target.value)} />
-              {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
-              <button className="btn-primary w-full" disabled={busy}>{busy ? 'Creating keys…' : 'Create encrypted diary'}</button>
-            </form>
-            <p className="muted text-xs">If you lose both your passphrase and recovery key, no one can recover the encrypted data.</p>
+            <p className="muted text-center text-sm">Create a passkey for this diary. Your device’s screen lock or biometric prompt unlocks it; the passkey PRF protects the vault key before it is saved.</p>
+            <p className="muted text-center text-xs">Save the recovery key for a new device, a different app domain, or if you lose access to your passkeys. Without a passkey or recovery key, encrypted data cannot be recovered.</p>
+            <p className="muted text-center text-xs">Entries, moods, special moments, photos, and voice notes are encrypted before upload. Account details, profile photo, and app preferences are not end-to-end encrypted. Old backups may retain plaintext until they expire; downloaded app backups are unencrypted.</p>
+            {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+            <button type="button" className="btn-primary w-full" disabled={busy} onClick={() => void createVaultForSetup()}>{busy ? 'Preparing keys…' : 'Create encrypted diary'}</button>
           </>
         )}
         {mode === 'recovery-key' && (
           <>
-            <p className="muted text-center text-sm">Save this recovery key somewhere safe and private. It is shown only once and can unlock your diary if you forget the passphrase.</p>
+            <p className="muted text-center text-sm">Keep this recovery key private and offline. It is shown only once and can unlock your diary to register a passkey on another device.</p>
             <RecoveryKeyCard value={recoveryKey} />
             <label className="flex items-start gap-2 text-sm text-slate-200"><input type="checkbox" className="mt-1" checked={savedRecovery} onChange={(event) => setSavedRecovery(event.target.checked)} /> I saved this key somewhere safe.</label>
             {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
-            <button type="button" className="btn-primary w-full" disabled={!savedRecovery || busy} onClick={() => void confirmRecoverySaved()}>{busy ? 'Saving setup…' : 'Continue and encrypt my data'}</button>
+            <button type="button" className="btn-primary w-full" disabled={!savedRecovery || busy} onClick={() => void confirmRecoverySaved()}>{busy ? 'Creating passkey…' : 'Create passkey and encrypt my data'}</button>
           </>
         )}
         {mode === 'unlock' && (
           <>
-            <p className="muted text-center text-sm">Enter your separate encryption passphrase to decrypt your diary on this device.</p>
-            <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void unlock(passphrase) }}>
-              <input className="input" type="password" autoComplete="current-password" required placeholder="Encryption passphrase" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} />
+            <p className="muted text-center text-sm">Use a registered passkey. Your browser will request your device screen lock, PIN, or biometric.</p>
+            {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+            <button type="button" className="btn-primary w-full" disabled={busy || deviceKeys.length === 0} onClick={() => void unlockWithPasskey()}>{busy ? 'Unlocking…' : 'Unlock with passkey'}</button>
+            <button type="button" className="btn-ghost w-full" onClick={() => { setError(''); setMode('recover') }}>Use recovery key to add this device</button>
+          </>
+        )}
+        {mode === 'legacy-unlock' && (
+          <>
+            <p className="muted text-center text-sm">This diary was set up with an older encryption passphrase. Enter it once to add a passkey; future unlocks use your device.</p>
+            <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void unlockLegacyVault() }}>
+              <input className="input" type="password" autoComplete="current-password" required placeholder="Old encryption passphrase" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} />
               {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
-              <button className="btn-primary w-full" disabled={busy}>{busy ? 'Unlocking…' : 'Unlock diary'}</button>
+              <button className="btn-primary w-full" disabled={busy}>{busy ? 'Adding passkey…' : 'Unlock and add passkey'}</button>
             </form>
-            <button type="button" className="btn-ghost w-full" onClick={() => { setError(''); setMode('recover') }}>Forgot passphrase? Use recovery key</button>
+            <button type="button" className="btn-ghost w-full" onClick={() => { setError(''); setMode('recover') }}>Use recovery key instead</button>
           </>
         )}
         {mode === 'recover' && (
           <>
-            <p className="muted text-center text-sm">Use the recovery key you saved during setup, then choose a new encryption passphrase.</p>
-            <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void recover() }}>
+            <p className="muted text-center text-sm">Enter your recovery key to unlock the vault and register a passkey on this device. Existing passkeys remain available.</p>
+            {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+            <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void recoverOnThisDevice() }}>
               <input className="input font-mono" autoComplete="off" required placeholder="Recovery key" value={recoveryInput} onChange={(event) => setRecoveryInput(event.target.value)} />
-              <input className="input" type="password" autoComplete="new-password" minLength={12} required placeholder="New encryption passphrase" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} />
-              <input className="input" type="password" autoComplete="new-password" minLength={12} required placeholder="Confirm new passphrase" value={confirmPassphrase} onChange={(event) => setConfirmPassphrase(event.target.value)} />
-              {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
-              <button className="btn-primary w-full" disabled={busy}>{busy ? 'Recovering…' : 'Recover and unlock'}</button>
+              <button className="btn-primary w-full" disabled={busy}>{busy ? 'Registering passkey…' : 'Recover and add passkey'}</button>
             </form>
-            <button type="button" className="btn-ghost w-full" onClick={() => { setError(''); setMode('unlock') }}>Back to unlock</button>
+            {(deviceKeys.length > 0 || hasLegacyPassphrase) && (
+              <button type="button" className="btn-ghost w-full" onClick={() => { setError(''); setMode(deviceKeys.length ? 'unlock' : 'legacy-unlock') }}>Back</button>
+            )}
           </>
         )}
         {mode === 'migrating' && (
